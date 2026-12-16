@@ -29,7 +29,7 @@
 (function () {
   "use strict";
 
-  /* =========================== 常量与配置 =========================== */
+  /* =========================== Constants & config =========================== */
   const EAGLE_API = "http://localhost:41595";
   const TAG = "[Eagle媒体]";
   const DEBUG = false;
@@ -45,25 +45,25 @@
     try { return (typeof unsafeWindow !== "undefined" && unsafeWindow) || window; } catch (e) { return window; }
   })();
 
-  // 默认模板：不再带末尾那串长推文ID（用户反馈太丑）。
-  // 同时下载多个文件时，会自动在末尾加 -01 / -02 序号（见 applySeq）。
+  // Default template intentionally omits the long status id suffix.
+  // Multi-file saves receive -01 / -02 suffixes (see applySeq).
   const DEFAULT_TEMPLATE = "{user-id} {full-text}";
 
-  // 提交给 Eagle 后，等它后台下载完成并出现在库里的最长时间。
-  // 可以覆盖（测试里会调小，避免等 45 秒）。
+  // Maximum wait for Eagle to finish downloading and expose the item in its library.
+  // Overridable; tests shorten it to avoid a 45 second wait.
   let CONFIRM_TIMEOUT_MS = 45000;
   let CONFIRM_INTERVAL_MS = 1500;
-  // 每个媒体提交 Eagle 之间的间隔，避免短时间内连打把 Eagle 的下载队列挤垮
+  // Delay between submissions to avoid flooding Eagle's download queue.
   const SUBMIT_GAP_MS = 400;
 
   const DEFAULTS = {
     catchVideo: true,
     catchImage: true,
-    catchQuoteImage: false, // 引用推文（转推卡片）里的图片，默认不抓
+    catchQuoteImage: false, // allow a quoted post to receive its own button; parent saves never merge quote media
     askCategory: false,
     rememberFolder: true,
-    // 默认【不】自动跳转：保存成功后只让按钮变色，由用户需要时手动打开 Eagle。
-    // （原先默认 true，会直接抢走焦点，用户明确要求改掉）
+    // Default is NOT to open Eagle automatically; only the button turns green.
+    // The previous default stole focus and was explicitly rejected by users.
     autoOpen: false,
     likeOnSave: false,
     nameTemplate: DEFAULT_TEMPLATE,
@@ -90,8 +90,8 @@
     } catch (e) {}
   }
 
-  // 一次性迁移：v3.0 的默认模板末尾带 [{status-id}]（用户嫌那串长数字丑）。
-  // 如果用户没有改过模板，就升级成新默认值；自定义过的（比如带 Slyvia 前缀）不动。
+  // One-time migration: v3.0 appended [{status-id}] to the default template.
+  // Upgrade only unchanged legacy defaults; never overwrite custom templates.
   (function migrateTemplate() {
     try {
       const LEGACY_DEFAULT = "{user-id} {full-text} [{status-id}]";
@@ -99,7 +99,7 @@
     } catch (e) {}
   })();
 
-  /* =========================== 一、媒体地址收集 =========================== */
+  /* =========================== 1. Media URL collection =========================== */
 
   const mediaIdToUrl = new Map();
   const imageUrlSet = new Set();
@@ -121,9 +121,9 @@
     if (m) return m[1];
     m = String(u).match(/ext_tw_video(?:_thumb)?\/(\d+)/);
     if (m) return m[1];
-    // X 的 GIF 是无声 mp4，地址形如 video.twimg.com/tweet_video/HTSr2kgbkAAvSSg.mp4
-    // 这里的 ID 是 base64 风格的字母数字串（含大写），**不是**纯十六进制。
-    // 早期写成 [0-9a-f] 导致含 T/S/A 之类的 ID 全部抽不出来 —— 这是 GIF 抓不到的根因。
+    // X GIFs are silent mp4s at video.twimg.com/tweet_video/<id>.mp4.
+    // Their ids are base64-like alphanumeric strings with uppercase letters, not hex.
+    // An early [0-9a-f] regex missed ids containing T/S/A and caused GIF failures.
     m = String(u).match(/tweet_video(?:_thumb)?\/([0-9A-Za-z_-]+)/);
     if (m) return m[1];
     return null;
@@ -131,7 +131,7 @@
 
   function imgKeyOf(u) {
     if (!u) return null;
-    // /media/、/card_img/、以及 GIF(video) 的三种海报图路径，都要能取出 ID
+    // Extract ids from /media/, /card_img/, and all GIF/video poster paths.
     const m = String(u).match(/(?:pbs\.twimg\.com\/(?:media|card_img|amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\/|pbs\.twimg\.com\/[A-Za-z0-9_]+\/)([A-Za-z0-9_-]{10,})/);
     return m ? m[1] : null;
   }
@@ -168,17 +168,17 @@
     }
   }
 
-  // X 图片地址形如 pbs.twimg.com/media/XXX?format=jpg&name=small
-  // 把 name 换成 orig 就是原图（同 Eagle 扩展内置的 Twitter 规则）
+  // X images look like pbs.twimg.com/media/<id>?format=jpg&name=small.
+  // Rewrite name= to orig, matching Eagle's built-in Twitter rule.
   //
-  // 链接卡片的预览图走的是另一条路径：pbs.twimg.com/card_img/XXX/xxx?format=jpg&name=small
-  // 早期版本只认 /media/，所以「带链接卡片的推文」里的预览图完全抓不到。
+  // Link cards use pbs.twimg.com/card_img/<id>/<name>?format=jpg&name=small.
+  // Older versions only recognized /media/ and missed link-card images.
   function toOriginalImage(u) {
     if (!u) return null;
     const s = String(u).replace(/\\\//g, "/");
     const okHost = /^https?:\/\/pbs\.twimg\.com\/(media|card_img|amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(s);
-    // 兜底：只放行「扁平路径 + 像媒体 ID 的段」，避免把头像(profile_images)、
-    // 表情(emoji) 这类非媒体图也当成可收藏图片。
+    // Legacy fallback: accept only flat paths with a media-id-like segment,
+    // excluding avatars, emoji, and other non-media images.
     const okLegacy = /^https?:\/\/pbs\.twimg\.com\/[A-Za-z0-9_]+\/[A-Za-z0-9_-]{10,}(?:[/?]|$)/.test(s) &&
       !/^https?:\/\/pbs\.twimg\.com\/(profile_images|profile_banners|emoji|hashflags|semantic_core_imgs)\//.test(s);
     if (!okHost && !okLegacy) return null;
@@ -325,7 +325,7 @@
     } catch (e) {}
   }
 
-  /* =========================== 二、媒体 → 具体推文 =========================== */
+  /* =========================== 2. Media -> owning post =========================== */
 
   function uniq(arr) { return Array.from(new Set(arr.filter(Boolean))); }
 
@@ -349,8 +349,8 @@
     } catch (e) { return null; }
   }
 
-  /* 判断一个元素是不是属于【引用推文】（转推卡片 / 嵌套的一条推文）。
-     用语义帖子根对比，而不是只认某一层 <article> 标签。 */
+  /* True when an element belongs to a quoted post rather than the given post.
+     Compare semantic post roots instead of matching one <article> layer. */
   function isInQuotedTweet(el, article) {
     const root = postRoot(article);
     const other = postRoot(el);
@@ -385,12 +385,12 @@
     return out;
   }
 
-  // 是否允许引用帖以自己的独立操作栏显示保存按钮；主帖永远不携带引用媒体
+  // Allow a quoted post with its own action bar to show an independent button.
   function quoteAllowed() {
     return !!getCfg("catchQuoteImage");
   }
 
-  /* 找到属于当前这条推文（而不是它引用的推文）的第一个元素。 */
+  /* Find the first element owned by this post rather than its quoted child. */
   function ownQuery(article, selector) {
     try {
       for (const node of article.querySelectorAll(selector)) {
@@ -413,8 +413,8 @@
     return { id: m[2], handle: handle };
   }
 
-  /* 当前推文的身份：{ id, handle, url }。
-     只认“属于这条推文”的 status 链接，避免把引用推文或首页地址当成它自己的链接。 */
+  /* Owning post identity: { id, handle, url }.
+     Accept only status links owned by this post, never quoted links or home URLs. */
   function getStatusInfo(article) {
     if (!article) return null;
     const finish = (s) => {
@@ -437,7 +437,7 @@
         if (!fallback) fallback = s;
       }
       if (fallback) return finish(fallback);
-      // 新版 X-web DOM：内层 <article role="none"> 包在 [role="article"][data-href] 里
+      // New X-web DOM: inner <article role=none> inside [role=article][data-href].
       const holder = article.closest && article.closest('[role="article"][data-href], [data-href*="/status/"]');
       if (holder) {
         const s = parseStatusHref(holder.getAttribute("data-href"));
@@ -446,7 +446,7 @@
       const own = parseStatusHref(article.getAttribute && article.getAttribute("data-href"));
       if (own) return finish(own);
     } catch (e) {}
-    // 单条推文详情页没有可用的链接锚点时，才退回页面 URL；时间线不猜。
+    // Fall back to the page URL only on single-post detail pages, never in timelines.
     try {
       const m = location.pathname.match(/^\/([^/]+)\/status\/(\d+)(?:[/?#]|$)/);
       if (m) {
@@ -480,15 +480,15 @@
     return node && node.textContent ? node.textContent.trim() : "";
   }
 
-  /* 从 poster 直接推出 GIF 的 mp4 地址。
-     X 的 GIF 就是位于 /tweet_video/<id>.mp4 的无声 mp4，poster 也在同一个 id 下，
-     所以这类推文不需要等网络响应就能立刻收藏。 */
+  /* Derive a GIF's mp4 URL directly from its poster.
+     X GIFs live at /tweet_video/<id>.mp4 and the poster shares the same id,
+     so these posts can be saved without waiting for a network response. */
   function directGifUrlFromPoster(poster) {
     const m = String(poster || "").match(/tweet_video_thumb\/([0-9A-Za-z_-]+)/);
     return m ? "https://video.twimg.com/tweet_video/" + m[1] + ".mp4" : null;
   }
 
-  /* 把某个 <video> 解析成可下载的 mp4 地址；解析不到返回 null（按钮仍会提前出现）。 */
+  /* Resolve a <video> to a downloadable mp4, or null while the button waits. */
   function videoUrlOf(v) {
     if (!v) return null;
     const cachedVideo = (id) => {
@@ -536,10 +536,10 @@
     return uniq(out);
   }
 
-  /* 这条推文现在的媒体状态：
-     targets  = 已拿到地址、可以提交给 Eagle 的项；
-     pending  = 还没拿到地址的视频数（按钮照常出现，等地址到手再转为可收藏）；
-     hasMedia = 是否有资格显示按钮（由 catchVideo / catchImage 设置决定）。 */
+  /* Current media state for a post:
+     targets = resolved items ready for Eagle;
+     pending = unresolved videos that still show a waiting button;
+     hasMedia = whether a button should appear under catchVideo/catchImage. */
   function collectMedia(article) {
     const targets = [];
     let pending = 0;
@@ -623,7 +623,7 @@
     } catch (e) { return "failed"; }
   }
 
-  /* =========================== 三、Eagle 接口 =========================== */
+  /* =========================== 3. Eagle API =========================== */
 
   function gm(method, url, opts) {
     return new Promise((resolve, reject) => {
@@ -685,7 +685,7 @@
     return apiPost("/api/item/addFromURL", payload);
   }
 
-  /* =========================== 四、命名模板 =========================== */
+  /* =========================== 4. Naming templates =========================== */
 
   function sanitizeNamePart(s) {
     return String(s == null ? "" : s).replace(/\s+/g, " ").replace(/[\\/:*?"<>|]/g, "_").trim();
@@ -807,8 +807,8 @@
     return renderTemplate(getCfg("nameTemplate") || DEFAULT_TEMPLATE, metaForArticle(article, mediaUrl));
   }
 
-  // 多条媒体时加序号：name-01、name-02 …
-  // 单条时不加序号，保持名字干净。
+  // Add name-01, name-02 suffixes when a post has multiple media.
+  // Keep single-item names clean without a suffix.
   function applySeq(name, index, total, digits) {
     if (!total || total <= 1) return name;
     const width = digits || String(total).length;
@@ -816,7 +816,7 @@
     return name + "-" + n;
   }
 
-  /* =========================== 五、判重与保存 =========================== */
+  /* =========================== 5. Dedupe & saving =========================== */
 
   const savedIds = new Set();
   const library = {
@@ -1009,14 +1009,14 @@
 
   function itemMatches(it, key, wantName) {
     if (!it) return false;
-    // ① URL 里真有媒体 ID 时直接比 ID
+    // 1) Compare media ids when the URL contains one.
     if (key && it.url && mediaKey(it.url) === key) return true;
-    // ② 按名称比：Eagle 的 item.url 通常存 website，名称是唯一稳定残留
+    // 2) Fall back to normalized names when Eagle stores the site URL.
     const n = nameForMatch(it.name);
     const w = nameForMatch(wantName);
     if (!n || !w) return false;
     if (n === w) return true;
-    // 官方拖拽标题是 "@handle 正文"，插件文件名不带 @
+    // Official drag titles use "@handle text"; plugin names omit the leading @.
     const nn = n.replace(/^@+/, "");
     const wn = w.replace(/^@+/, "");
     if (nn && nn === wn) return true;
@@ -1041,13 +1041,13 @@
     return String(s == null ? "" : s).replace(/\s+/g, " ").trim().toLowerCase();
   }
 
-  /* =========================== 六、样式 =========================== */
+  /* =========================== 6. Styles =========================== */
 
   const CSS = `
 .eagle-bar-wrap{ display:inline-flex; align-items:center; justify-content:flex-start; flex:0 0 auto; align-self:center; height:var(--eagle-slot-h,31px); width:var(--eagle-run-width,auto); line-height:0; margin:0; padding:0; gap:0; overflow:visible; }
-/* X 操作栏里的 Grok 图标偶尔比其它图标高约 6px：它是由自己的链接/按钮包着的，
-   图标按行内基线排版而不是按控件中线。只修正已经插入 Eagle 按钮的那一条操作栏，
-   把 Grok 控件本身变成 flex 居中并让图标按块级渲染；不改尺寸、间距或其它图标。 */
+/* Grok may sit ~6px high because its link/button uses inline baseline alignment.
+   Only touch action rows that contain an Eagle wrapper; center that Grok control
+   without changing sizes, spacing, or other icons. */
 div[role="group"]:has(.eagle-bar-wrap){ align-items:center; }
 div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.contents), button[aria-label*="Grok" i], a[aria-label*="Grok" i], a[href*="/i/grok"], a[href*="/grok"], [data-testid*="grok" i]:not(.contents)){
   display:inline-flex; align-items:center; justify-content:center; align-self:center;
@@ -1099,9 +1099,9 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 }
 .eagle-tip-bubble.show{ opacity:1; transform:translateY(0); }
 
-/* ===== 面板：分类弹窗保留 Eagle 浅色卡片，设置弹窗使用 XDS 风格覆盖 =====
-   注意：z-index 用最大 32 位整数、关键属性加 !important。
-   X 自己会创建高 z-index 的浮层，不加 !important 面板可能被压在下面（看起来像"没出现"）。 */
+/* ===== Panels: category dialog keeps Eagle's light card; settings uses XDS tokens =====
+   Use the maximum 32-bit z-index and !important on key overrides.
+   X layers high z-index surfaces, so weak overrides make panels appear missing. */
 .eagle-panel-mask{
   position:fixed !important; inset:0 !important; top:0 !important; left:0 !important;
   width:100vw !important; height:100vh !important;
@@ -1243,7 +1243,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
-  /* =========================== 七、按钮 =========================== */
+  /* =========================== 7. Buttons =========================== */
 
   const ICON_SVG = `
 <svg viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -1382,7 +1382,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   function findActionBar(article) {
     if (!article) return null;
     try {
-      // 新版 X-web 在操作栏上带稳定的 data-engagement-action 标记，优先用它。
+      // Prefer the stable data-engagement-action marker on new X-web.
       const marked = article.querySelector('[data-engagement-action="reply"]');
       if (marked && !isInQuotedTweet(marked, article)) {
         const g = marked.closest('div[role="group"]') || marked.parentElement;
@@ -1742,7 +1742,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     for (const art of collectPostArticles()) injectOneArticle(art);
   }
 
-  /* =========================== 八、点击行为 =========================== */
+  /* =========================== 8. Click flow =========================== */
 
   async function handleClick(btn, article) {
     if (btn.classList.contains("eagle-busy")) return;
@@ -1798,11 +1798,11 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       for (const k of library.status.get(saveStatus.id).keys()) existingStatusKeys.add(k);
     }
 
-    /* 第 1 阶段：逐个提交。
-       刻意把"提交"和"确认"分开：
-         - 若在提交循环里就 await 确认，第 1 项要等最多 45 秒，
-           期间看起来像"只下了第一个"，而且中途出问题会连累后面的项。
-         - 先全部提交完，再统一确认，能保证"点一次 = 全部送出去"。 */
+    /* Phase 1: submit each item separately.
+       Submission and confirmation stay separate:
+         awaiting confirmation inside the loop would block later items up to 45s per item.
+           This made saves look partial and let one slow item delay the rest.
+         Submit everything first, then confirm together so one click submits all. */
     for (let i = 0; i < total; i++) {
       const t = targets[i];
       const rawBase = (extra && extra.name && total === 1) ? extra.name : buildName(article, t.url);
@@ -1827,8 +1827,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     let likeOutcome = "";
     if (getCfg("likeOnSave") && results.some((r) => !r.error)) likeOutcome = likeCurrentPost(article);
 
-    /* 第 2 阶段：共享一个截止时间并发确认（Eagle 是异步下载，先回 200）
-       下载完成的提示由 Eagle 自己的通知负责，这里不再自绘进度/成功提示。 */
+    /* Phase 2: confirm concurrently with one shared deadline (Eagle returns 200 async).
+       Eagle's own notification reports completion; the script draws no duplicate toast. */
     await confirmAll(results, saveStatus, existingStatusKeys, claimedStatusKeys);
 
     btn.classList.remove("eagle-busy");
@@ -1841,7 +1841,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       : "";
 
     if (badList.length) {
-      // 只有 Eagle 明确拒绝（提交阶段就失败）才算真失败
+      // Only an explicit submit failure counts as a real failure.
       btn.classList.add("eagle-fail");
       const reason = badList[0] && (badList[0].error || "未知原因");
       const shortReason = String(reason).replace(/\s+/g, " ").trim().slice(0, 36);
@@ -1849,7 +1849,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       log("保存失败：" + String(reason).slice(0, 160) + "（" + badList.length + " 项）");
       setTimeout(() => { btn.classList.remove("eagle-fail"); syncButton(btn, article); }, 5000);
     } else if (pendingList.length) {
-      // Eagle 已接受、只是还没在库里确认到：等它自己的通知/入库完成。
+      // Accepted by Eagle but not confirmed in the library yet: wait for its notification.
       btn.classList.add("eagle-pending");
       flashButtonTip(btn, "等待下载完成" + (likeNote ? " · " + likeNote : ""), 2500);
       setTimeout(() => { btn.classList.remove("eagle-pending"); syncButton(btn, article); }, 4000);
@@ -1863,7 +1863,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     }
   }
 
-  // 只负责"把任务交给 Eagle"，不等下载完成
+  // Submit one task to Eagle without waiting for download completion.
   async function submitOne(url, name, extra, article) {
     try {
       const r = await saveToEagle(url, name, extra, article);
@@ -1876,11 +1876,11 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     }
   }
 
-  // 提交已成功（Eagle 回了 200），但轮询期内没在库里确认到。
-  // 这不是失败 —— 大文件下载慢、或 Eagle 正忙时很常见。用单独标记区分。
+  // Submission succeeded (HTTP 200) but polling did not confirm it in time.
+  // This is pending, not failed; large files or a busy Eagle commonly need more time.
   const PENDING_MARK = Symbol("eagle-pending");
 
-  // 轮询确认某个媒体是否真的进了库
+  // Poll until submitted media are confirmed in the Eagle library.
   async function confirmAll(results, statusInfo, existingStatusKeys, claimedStatusKeys) {
     const entries = results.filter((r) => !r.error).map((r) => ({
       r: r, key: mediaKey(r.url), done: false,
@@ -1943,7 +1943,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     }
   }
 
-  /* =========================== 九、设置面板 =========================== */
+  /* =========================== 9. Settings panel =========================== */
 
   const PLACEHOLDERS = [
     ["{user-name}", "显示名"],
@@ -2048,7 +2048,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
     const body = el("div", "eagle-panel-body");
 
-    /* 卡片 1：收藏哪些媒体（分段卡片，对照官方"弹窗式/吸底式/禁用"） */
+    /* Card 1: which media to collect (segmented control). */
     const card1 = el("div", "eagle-card");
     card1.appendChild(el("div", "eagle-card-title", "收藏媒体"));
     const seg = el("div", "eagle-seg");
@@ -2095,7 +2095,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     card1.appendChild(seg);
     body.appendChild(card1);
 
-    /* 卡片 2：文件名格式 */
+    /* Card 2: filename template. */
     const card2 = el("div", "eagle-card");
     card2.appendChild(el("div", "eagle-card-title", "文件名格式"));
     const tpl = el("textarea", "eagle-tpl");
@@ -2124,7 +2124,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     card2.appendChild(preview);
     body.appendChild(card2);
 
-    /* 卡片 3：行为 */
+    /* Card 3: behavior. */
     const card3 = el("div", "eagle-card");
     card3.appendChild(rowSwitch("保存前选择文件夹", "点击后先选文件夹、标签和备注。", getCfg("askCategory"), (v) => setCfg("askCategory", v)));
     card3.appendChild(rowSwitch("引用帖可单独保存", "开启后，引用帖有自己的操作栏时可单独显示保存按钮；主帖不会携带引用媒体。", getCfg("catchQuoteImage"), (v) => {
@@ -2212,7 +2212,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     okBtn.addEventListener("click", close);
   }
 
-  /* =========================== 十、分类面板 =========================== */
+  /* =========================== 10. Category panel =========================== */
 
   let foldersCache = null;
   let tagsCache = null;
@@ -2396,7 +2396,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     });
   }
 
-  /* =========================== 十一、启动 =========================== */
+  /* =========================== 11. Boot =========================== */
 
   let syncTimer = null;
   function scheduleSync() {
@@ -2609,7 +2609,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     registerMenu();
   }
 
-  // 除了操作栏的齿轮，再挂一个 Tampermonkey 菜单入口（参考脚本也是用菜单打开的，更可靠）
+  // Register Tampermonkey menu entries as a reliable fallback to the action-bar gear.
   function registerMenu() {
     try {
       if (typeof GM_registerMenuCommand !== "function") return;
@@ -2666,7 +2666,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     getAsk: () => getCfg("askCategory"),
     cfg: () => Object.fromEntries(Object.keys(DEFAULTS).map((k) => [k, getCfg(k)])),
     openSettings: () => openSettingsPanel(document.querySelector("article")),
-    // 供测试覆盖：调小确认超时，避免测试里等 45 秒
+    // Test hook: shorten confirmation timeouts to avoid 45 second waits.
     setConfirmTimeout: (ms, intervalMs) => {
       if (ms) CONFIRM_TIMEOUT_MS = ms;
       if (intervalMs) CONFIRM_INTERVAL_MS = intervalMs;
@@ -2680,7 +2680,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       library.status.clear();
       return loadLibraryIndex();
     },
-    // 诊断：一次性打印关键状态，用于排查"面板没出现""按钮没出现"
+    // Diagnostics: snapshot key state for missing panels or buttons.
     diag: () => {
       const articles = Array.from(document.querySelectorAll("article"));
       const withMedia = articles.filter((a) => {
@@ -2700,7 +2700,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         };
       }
       return {
-        // 从 GM_info 读真实版本，避免像以前那样写死后一直显示旧版本号
+        // Read the real version from GM_info instead of hardcoding a stale one.
         version: (function () {
           try {
             if (typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version) {

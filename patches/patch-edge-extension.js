@@ -1,20 +1,20 @@
-// 给 Eagle 浏览器扩展打「拖拽取原图」补丁（Edge / Chromium 版）
+// Patch Eagle's Edge/Chromium extension to add drag-to-original-image support.
 //
-// 这个脚本做三件事：
-//   1. 从你本机已安装的 Eagle for Edge 扩展复制一份到工作目录
-//   2. 对它打补丁：新增「拖拽时获取原图」开关
-//   3. 校验补丁是否完整
+// The script copies the installed Eagle for Edge extension, applies the
+// drag-to-original toggle patch, and validates the result. It ships patch
+// logic only; the extension's own code remains covered by Eagle's license.
+
 //
-// 为什么是"补丁脚本"而不是"改好的扩展"：
-//   补丁版里 97.7% 的文件是 Eagle 的原始代码。直接再分发整包会涉及 Eagle 的授权问题，
-//   所以这个仓库只提供补丁逻辑 —— 拿你自己机器上那份扩展来打补丁。
+
+
+
 //
-// 依赖：本机已安装 Eagle for Edge 扩展（Chrome/Edge 商店版）
-// 运行：node patch-edge-extension.js
-// 也可指定官方扩展目录作为输入（例如从 Edge 商店 CRX 解包出来的目录）：
+// Requires the store-installed Eagle for Edge extension (Chrome/Edge).
+// Run: node patch-edge-extension.js
+// Optional explicit input: an unpacked official extension directory.
 //   node patch-edge-extension.js <unpacked-extension-dir>
 //
-// 许可：MIT
+// License: MIT
 
 const fs = require("fs");
 const path = require("path");
@@ -23,10 +23,10 @@ const WS = __dirname;
 const FINAL_OUT = path.join(WS, "eagle-original-drag-clean");
 const OUT = FINAL_OUT + "-staging";
 
-// Eagle for Edge 扩展的 ID（商店版）
+// Eagle for Edge extension id (store build).
 const EXT_ID = "cfgchmkedjfehclfhhmgedljhcibojcm";
 
-// 可能的安装位置（本机 Edge / Chrome / Brave）
+// Possible install roots (Edge, Chrome, Brave).
 const EDGE_ROOTS = [
   path.join(process.env.LOCALAPPDATA || "", "Microsoft", "Edge", "User Data"),
   path.join(process.env.LOCALAPPDATA || "", "Google", "Chrome", "User Data"),
@@ -44,7 +44,7 @@ function findInstalledExtension() {
     for (const profile of fs.readdirSync(root)) {
       const extDir = path.join(root, profile, "Extensions", EXT_ID);
       if (!fs.existsSync(extDir)) continue;
-      // 取版本号最大的那个目录
+      // Pick the highest installed version.
       const versions = fs
         .readdirSync(extDir)
         .filter((v) => fs.statSync(path.join(extDir, v)).isDirectory())
@@ -97,8 +97,8 @@ function main() {
   console.log("1) 复制到", OUT);
   rmrf(OUT);
   copyDir(src, OUT);
-  rmrf(path.join(OUT, "_metadata"));      // 商店签名残留，加载解压缩扩展时要去掉
-  // 清掉 macOS 垃圾文件
+  rmrf(path.join(OUT, "_metadata"));      // remove store signature metadata for unpacked loading
+  // Remove macOS metadata files.
   (function walk(d) {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       const p = path.join(d, e.name);
@@ -109,7 +109,7 @@ function main() {
 
   console.log("2) 打补丁");
 
-  // —— url-enlarger.js：新增确定性改写（不依赖网络探测，这正是原版会超时的地方）——
+  // url-enlarger.js: add deterministic rewrite without network probing.
   patch("js/lib/api/url-enlarger.js", [
     [
       "async enlargeBatch(",
@@ -118,7 +118,7 @@ function main() {
     ],
   ]);
 
-  // —— preference.js：新增开关 ——
+  // preference.js: add the dragToOriginal preference.
   patch("js/lib/api/preference.js", [
     ["agreePrivacyPolicy:!1,downloadViaBrowser:!1}", "agreePrivacyPolicy:!1,downloadViaBrowser:!1,dragToOriginal:!1}", "默认值"],
     [
@@ -128,7 +128,7 @@ function main() {
     ],
   ]);
 
-  // —— content.js：两条路径接入开关 ——
+  // content.js: wire both drag/context paths through the toggle.
   patch("js/content.js", [
     [
       "eagle.preference.downloadViaBrowser?await eagle.urlEnlarger.enlargeWithoutCheckEagleHasAbility(l.src):await eagle.urlEnlarger.enlarge(l.src)",
@@ -142,7 +142,7 @@ function main() {
     ],
   ]);
 
-  // —— element-inspector.js：开关开启时不要生成 base64（否则会用缩略图覆盖原图 URL）——
+  // element-inspector.js: skip base64 generation when the toggle is enabled.
   patch("js/lib/api/element-inspector.js", [
     [
       '(!t||eagle.preference.downloadViaBrowser||"img"!==e.tagName.toLowerCase()||e.hasAttribute("eagle-src")||(r=await eagle.cacheHelper.toDataURL(l.src))&&(l.base64=r),l)',
@@ -151,7 +151,7 @@ function main() {
     ],
   ]);
 
-  // —— popup 控制器 ——
+  // popup controller.
   patch("popup/js/controllers/preference.js", [
     [
       "a.toggleDownloadViaBrowser=()=>{r.preference.downloadViaBrowser=!r.preference.downloadViaBrowser,r.preference.save()},",
@@ -160,7 +160,7 @@ function main() {
     ],
   ]);
 
-  // —— popup.html：插入开关行（与 download-via-browser 所在 panel-row 同级）——
+  // popup.html: insert the toggle row beside download-via-browser.
   {
     const p = path.join(OUT, "popup/popup.html");
     const raw = fs.readFileSync(p, "utf8");
@@ -213,7 +213,7 @@ function main() {
     }
   }
 
-  // —— locales 文案 ——
+  // locales: add labels.
   const TEXT = {
     "en.json": { l: "Drag to get the original image", d: "When enabled, dragging an image saves the original file instead of the thumbnail. Uses Eagle's built-in site rules to rewrite thumbnail URLs into original-image URLs." },
     "ja.json": { l: "ドラッグで原図を取得", d: "有効にすると、画像をドラッグした際にサムネイルではなく原図を保存します。Eagle 内蔵のサイト別ルールでサムネイル URL を原図 URL に書き換えます。" },
@@ -236,7 +236,7 @@ function main() {
     report.push(`OK  locales/${f} :: 新增文案`);
   }
 
-  // —— _locales 显示名（便于和商店版区分）——
+  // _locales: rename the unpacked build to distinguish it from the store build.
   for (const loc of ["en", "ja", "zh_CN", "zh_TW"]) {
     const p = path.join(OUT, "_locales", loc, "messages.json");
     if (!fs.existsSync(p)) continue;
@@ -245,7 +245,7 @@ function main() {
     fs.writeFileSync(p, t, "utf8");
   }
 
-  // —— manifest：去掉商店的 key 与 update_url（否则加载解压缩扩展会报错 / ID 冲突）——
+  // manifest: remove store key/update_url to avoid unpacked-load conflicts.
   // Parse/rewrite as JSON instead of line filtering: in 3.1.30 update_url is the last
   // property, so removing its line as text leaves a trailing comma and invalid JSON.
   {
@@ -259,7 +259,7 @@ function main() {
     report.push(`OK  manifest.json :: 已移除 ${removed.length ? removed.join(" 与 ") : "（无需移除）"}`);
   }
 
-  // —— 校验 ——
+  // Validation.
   console.log("3) 校验");
   const m = JSON.parse(fs.readFileSync(path.join(OUT, "manifest.json"), "utf8"));
   report.push(`    manifest: name=${m.name} version=${m.version} mv=${m.manifest_version}`);
