@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.3.0
+// @version      3.4.4
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -62,7 +62,7 @@
     catchQuoteImage: false, // 引用推文（转推卡片）里的图片，默认不抓
     askCategory: false,
     rememberFolder: true,
-    // 默认【不】自动跳转：保存成功后只弹提示，由用户点提示里的按钮再跳。
+    // 默认【不】自动跳转：保存成功后只让按钮变色，由用户需要时手动打开 Eagle。
     // （原先默认 true，会直接抢走焦点，用户明确要求改掉）
     autoOpen: false,
     nameTemplate: DEFAULT_TEMPLATE,
@@ -878,56 +878,62 @@
   /* =========================== 六、样式 =========================== */
 
   const CSS = `
-.eagle-bar-wrap{ display:inline-flex; align-items:center; justify-content:center; flex:0 0 auto; align-self:center; height:34.75px; line-height:0; margin-left:4px; gap:2px; }
+.eagle-bar-wrap{ display:inline-flex; align-items:center; justify-content:flex-start; flex:0 0 auto; align-self:center; height:var(--eagle-slot-h,31px); width:var(--eagle-run-width,auto); line-height:0; margin:0; padding:0; gap:0; overflow:visible; }
 /* X 操作栏里的 Grok 图标偶尔比其它图标高约 6px：它是由自己的链接/按钮包着的，
    图标按行内基线排版而不是按控件中线。只修正已经插入 Eagle 按钮的那一条操作栏，
    把 Grok 控件本身变成 flex 居中并让图标按块级渲染；不改尺寸、间距或其它图标。 */
-div[role="group"]:has(> .eagle-bar-wrap){ align-items:center; }
-div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.contents), button[aria-label*="Grok" i], a[aria-label*="Grok" i], a[href*="/i/grok"], a[href*="/grok"], [data-testid*="grok" i]:not(.contents)){
+div[role="group"]:has(.eagle-bar-wrap){ align-items:center; }
+div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.contents), button[aria-label*="Grok" i], a[aria-label*="Grok" i], a[href*="/i/grok"], a[href*="/grok"], [data-testid*="grok" i]:not(.contents)){
   display:inline-flex; align-items:center; justify-content:center; align-self:center;
   line-height:1; vertical-align:middle;
 }
-div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.contents), button[aria-label*="Grok" i], a[aria-label*="Grok" i], a[href*="/i/grok"], a[href*="/grok"], [data-testid*="grok" i]:not(.contents)) svg{
+div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.contents), button[aria-label*="Grok" i], a[aria-label*="Grok" i], a[href*="/i/grok"], a[href*="/grok"], [data-testid*="grok" i]:not(.contents)) svg{
   display:block; margin-top:0; margin-bottom:0; vertical-align:middle;
 }
 .eagle-bar-btn{
+  position:relative;
   display:inline-flex; align-items:center; justify-content:center;
-  width:34.75px; height:34.75px; padding:0; margin:0; border:0; border-radius:9999px;
-  background:transparent; cursor:pointer; flex:0 0 auto; transition:background .15s;
+  width:var(--eagle-slot-w,31px); height:var(--eagle-slot-h,31px);
+  padding:0; margin:0; border:0; border-radius:9999px; box-sizing:border-box;
+  background:transparent; color:var(--x-fg-secondary,#536471); cursor:pointer; flex:0 0 auto;
+  --eagle-tone:var(--x-fg-brand,#1D9BF0);
+  transition:color .15s;
+  -webkit-tap-highlight-color:transparent;
 }
-.eagle-bar-btn:hover{ background:rgba(59,155,255,.12); }
-.eagle-bar-btn svg{ width:18.75px; height:18.75px; display:block; }
-.eagle-bar-btn .eagle-badge{ fill:#3B9BFF; transition:fill .2s; }
-.eagle-bar-btn:hover .eagle-badge{ fill:#5FB0FF; }
-.eagle-bar-btn.eagle-saved .eagle-badge{ fill:#2ECC71; }
-.eagle-bar-btn.eagle-busy .eagle-badge{ fill:#E3B341; }
-.eagle-bar-btn.eagle-pending .eagle-badge{ fill:#3B9BFF; }
-.eagle-bar-btn.eagle-fail .eagle-badge{ fill:#F5386E; }
-.eagle-bar-btn.eagle-waiting{ opacity:.55; }
-.eagle-bar-btn.eagle-waiting .eagle-badge{ fill:#8b8f96; }
-.eagle-bar-btn.eagle-gear svg{ width:17px; height:17px; }
-.eagle-bar-btn.eagle-gear .gear-stroke{ stroke:#8b8f96; fill:none; stroke-width:1.7; transition:stroke .2s; }
-.eagle-bar-btn.eagle-gear:hover .gear-stroke{ stroke:#5FB0FF; }
+.eagle-bar-btn + .eagle-bar-btn{ margin-left:var(--eagle-gap,0px); }
+.eagle-bar-btn::before{
+  content:""; position:absolute; left:50%; top:50%;
+  width:var(--eagle-ring-size,var(--eagle-slot-w,31px)); height:var(--eagle-ring-size,var(--eagle-slot-w,31px));
+  transform:translate(-50%,-50%); border-radius:9999px; background-color:transparent;
+  transition:background-color .15s; pointer-events:none; z-index:0;
+}
+.eagle-bar-btn:hover,.eagle-bar-btn:focus-visible,.eagle-bar-btn.eagle-tip-show{ color:var(--eagle-tone); z-index:20; }
+.eagle-bar-btn:hover::before,.eagle-bar-btn:focus-visible::before{ background-color:rgba(29,155,240,.10); background-color:color-mix(in srgb,var(--eagle-tone) 10%,transparent); }
+.eagle-bar-btn:focus-visible{ outline:2px solid var(--eagle-tone); outline-offset:2px; }
+.eagle-bar-btn svg{ position:relative; z-index:1; width:var(--eagle-icon,18.75px); height:var(--eagle-icon,18.75px); display:block; fill:currentColor; }
+.eagle-bar-btn.eagle-saved{ color:var(--x-fg-success,#00BA7C); --eagle-tone:var(--x-fg-success,#00BA7C); }
+.eagle-bar-btn.eagle-busy{ color:var(--x-fg-warning,#F7B928); --eagle-tone:var(--x-fg-warning,#F7B928); }
+.eagle-bar-btn.eagle-pending{ color:var(--x-fg-brand,#1D9BF0); }
+.eagle-bar-btn.eagle-fail{ color:var(--x-fg-destructive,#F4212E); --eagle-tone:var(--x-fg-destructive,#F4212E); }
+.eagle-bar-btn.eagle-waiting{ color:var(--x-fg-secondary,#536471); --eagle-tone:var(--x-fg-brand,#1D9BF0); }
+.eagle-bar-btn:hover.eagle-waiting{ color:var(--x-fg-brand,#1D9BF0); }
+.eagle-tip-bubble{
+  position:fixed; z-index:2147483600; pointer-events:none; opacity:0;
+  transform:translateY(-2px); transition:opacity .12s ease,transform .12s ease;
+  width:max-content; max-width:min(260px,calc(100vw - 16px));
+  padding:calc(var(--spacing,4px) * 1) calc(var(--spacing,4px) * 2);
+  border-radius:calc(var(--spacing,4px) * 1.5);
+  background:var(--x-tooltip-bg,#0f1419); color:var(--x-tooltip-fg,#fff);
+  font-family:var(--x-font-sans,TwitterChirp,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif);
+  font-weight:500;
+  font-size:calc(11px * var(--x-font-scale,1));
+  line-height:calc(16px * var(--x-font-scale,1));
+  white-space:normal; overflow-wrap:anywhere; text-align:center;
+  box-shadow:0 2px 8px rgba(0,0,0,.18);
+}
+.eagle-tip-bubble.show{ opacity:1; transform:translateY(0); }
 
-.eagle-toast{
-  position:fixed; right:20px; bottom:20px; z-index:2147483001;
-  background:rgba(28,29,33,.97); color:#eaeaea; border:1px solid #3a3b40;
-  padding:10px 14px; border-radius:8px; font:13px/1.5 system-ui,"Microsoft YaHei",sans-serif;
-  max-width:380px; box-shadow:0 6px 22px rgba(0,0,0,.45); white-space:pre-wrap;
-}
-.eagle-toast b{ color:#7ee787; }
-/* 整条提示可点（成功提示专用）：给出手型光标与 hover 反馈 */
-.eagle-toast.eagle-toast-clickable{ cursor:pointer; }
-.eagle-toast.eagle-toast-clickable:hover{ background:rgba(40,42,48,.98); border-color:#5FB0FF; }
-.eagle-toast-btn{
-  display:inline-block; padding:5px 12px; border-radius:6px; cursor:pointer;
-  background:#3B9BFF; color:#fff !important; text-decoration:none !important; font-size:12px;
-}
-.eagle-toast-btn:hover{ background:#5FB0FF; }
-.eagle-toast-btn + .eagle-toast-btn{ background:#3a3b40; }
-.eagle-toast-btn + .eagle-toast-btn:hover{ background:#4a4b52; }
-
-/* ===== 面板：对照 Eagle 官方的「收藏设置」浅色卡片风格 =====
+/* ===== 面板：分类弹窗保留 Eagle 浅色卡片，设置弹窗使用 XDS 风格覆盖 =====
    注意：z-index 用最大 32 位整数、关键属性加 !important。
    X 自己会创建高 z-index 的浮层，不加 !important 面板可能被压在下面（看起来像"没出现"）。 */
 .eagle-panel-mask{
@@ -949,6 +955,7 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
 .eagle-panel-head svg{ width:20px; height:20px; flex:0 0 auto; }
 .eagle-panel-body{ padding:4px 16px 18px; }
 .eagle-card{ border:1px solid #e6e6e6; border-radius:12px; padding:14px 16px; margin-bottom:14px; background:#fafafa; }
+.eagle-panel-body > .eagle-card:last-child{ margin-bottom:0; }
 .eagle-card-title{ font-size:13px; color:#666; margin-bottom:10px; }
 .eagle-seg{ display:flex; gap:10px; }
 .eagle-seg-item{
@@ -974,18 +981,20 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
 }
 .eagle-switch input:checked + .slider{ background:#3B9BFF; }
 .eagle-switch input:checked + .slider::before{ transform:translateX(20px); }
+.eagle-switch input:focus-visible + .slider{ outline:2px solid var(--x-fg-brand,#1D9BF0); outline-offset:2px; }
 .eagle-tpl{
   width:100%; box-sizing:border-box; border:1px solid #dcdcdc; border-radius:9px;
-  padding:9px 11px; font:12.5px/1.6 Consolas,monospace; color:#1a1a1a; background:#fff;
+  padding:calc(var(--spacing,4px) * 2.5) calc(var(--spacing,4px) * 3);
+  font:13px/20px Consolas,monospace; color:#1a1a1a; background:#fff;
   resize:vertical; min-height:56px; outline:none;
 }
 .eagle-tpl:focus{ border-color:#3B9BFF; }
-.eagle-ph{ display:flex; flex-wrap:wrap; gap:7px; margin-top:9px; }
-.eagle-ph span{
+.eagle-ph{ display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.eagle-ph span,.eagle-ph button{
   border:1px solid #d5e3f5; background:#f2f7ff; color:#3B6FB5;
-  border-radius:999px; padding:3px 11px; font-size:12px; cursor:pointer;
+  border-radius:999px; padding:4px 12px; font-family:inherit; font-size:12px; line-height:16px; font-weight:400; cursor:pointer;
 }
-.eagle-ph span:hover{ background:#e3eeff; border-color:#3B9BFF; }
+.eagle-ph span:hover,.eagle-ph button:hover{ background:#e3eeff; border-color:#3B9BFF; }
 .eagle-preview{
   margin-top:10px; background:#f5f5f5; border:1px solid #e6e6e6; border-radius:9px;
   padding:9px 11px; font:12.5px/1.55 Consolas,monospace; color:#2b6cb0; word-break:break-all;
@@ -997,6 +1006,57 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
 .eagle-btn.primary:hover{ background:#2f8ce8; }
 .eagle-btn.ghost{ background:#fff; color:#555; border-color:#dcdcdc; }
 .eagle-btn.ghost:hover{ border-color:#bbb; color:#222; }
+
+/* Settings dialog only: XDS-style surface, type scale, spacing and controls.
+   Category dialog keeps its existing Eagle-light card layout. */
+.eagle-settings-mask{ background:rgba(0,0,0,.5) !important; backdrop-filter:blur(2px); }
+.eagle-panel.eagle-settings{
+  width:560px; max-width:94vw; max-height:88vh; border-radius:16px;
+  background:var(--x-modal-bg,var(--x-bg-primary,#fff)) !important;
+  color:var(--x-fg-primary,#0f1419) !important;
+  border:1px solid var(--x-border-divider,rgba(128,128,128,.22));
+  font-family:var(--x-font-sans,TwitterChirp,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif) !important;
+  font-size:14px; line-height:20px;
+  box-shadow:0 16px 48px rgba(0,0,0,.28);
+}
+.eagle-panel.eagle-settings.eagle-settings-dark{
+  --x-bg-primary:#000; --x-modal-bg:#000;
+  --x-fg-primary:#e7e9ea; --x-fg-secondary:#8b98a5;
+  --x-border-divider:#2f3336; --x-border-hover:#536471; --x-border-active:#8b98a5;
+  --x-bg-tertiary:#16181c;
+  background:#000 !important; color:#e7e9ea !important;
+}
+.eagle-settings .eagle-panel-head{ gap:8px; padding:calc(var(--spacing,4px) * 5) calc(var(--spacing,4px) * 6) calc(var(--spacing,4px) * 2); font-size:18px; line-height:24px; font-weight:800; color:var(--x-fg-primary,#0f1419); }
+.eagle-settings .eagle-panel-head svg{ width:22px; height:22px; flex:0 0 auto; color:var(--x-fg-primary,#0f1419); }
+.eagle-settings .eagle-panel-body{ display:flex; flex-direction:column; gap:calc(var(--spacing,4px) * 3); padding:calc(var(--spacing,4px) * 2) calc(var(--spacing,4px) * 6) calc(var(--spacing,4px) * 5); }
+.eagle-settings .eagle-card{ margin:0; padding:calc(var(--spacing,4px) * 4); border:1px solid var(--x-border-divider,rgba(128,128,128,.22)); border-radius:12px; background:transparent; }
+.eagle-settings .eagle-card-title{ margin:0 0 calc(var(--spacing,4px) * 2); font-size:13px; line-height:18px; font-weight:700; color:var(--x-fg-secondary,#536471); }
+.eagle-settings .eagle-seg{ gap:calc(var(--spacing,4px) * 2); }
+.eagle-settings .eagle-seg-item{ gap:calc(var(--spacing,4px) * 2); padding:calc(var(--spacing,4px) * 3) calc(var(--spacing,4px) * 2); border:1px solid var(--x-border-hover,rgba(128,128,128,.28)); border-radius:10px; background:transparent; color:var(--x-fg-secondary,#536471); transition:border-color .15s,background-color .15s,color .15s; }
+.eagle-settings .eagle-seg-item:hover{ border-color:var(--x-fg-brand,#1D9BF0); background:rgba(29,155,240,.05); background:color-mix(in srgb,var(--x-fg-brand,#1D9BF0) 5%,transparent); }
+.eagle-settings .eagle-seg-item.on{ border-color:var(--x-fg-brand,#1D9BF0); box-shadow:0 0 0 1px var(--x-fg-brand,#1D9BF0) inset; background:rgba(29,155,240,.08); background:color-mix(in srgb,var(--x-fg-brand,#1D9BF0) 8%,transparent); color:var(--x-fg-brand,#1D9BF0); }
+.eagle-settings .eagle-seg-item .lbl{ font-size:12px; line-height:16px; font-weight:600; }
+.eagle-settings .eagle-row{ gap:calc(var(--spacing,4px) * 3); padding:calc(var(--spacing,4px) * 3) 0; border-top:1px solid var(--x-border-divider,rgba(128,128,128,.18)); }
+.eagle-settings .eagle-card .eagle-row:first-child{ padding-top:0; border-top:0; }
+.eagle-settings .eagle-card .eagle-row:last-child{ padding-bottom:0; }
+.eagle-settings .eagle-row .ttl{ font-size:14px; line-height:20px; font-weight:600; color:var(--x-fg-primary,#0f1419); }
+.eagle-settings .eagle-row .desc{ margin-top:var(--spacing,4px); font-size:12px; line-height:18px; color:var(--x-fg-secondary,#536471); }
+.eagle-settings .eagle-switch{ width:44px; height:24px; margin-top:0; }
+.eagle-settings .eagle-switch .slider{ background:var(--x-border-active,rgba(128,128,128,.35)); }
+.eagle-settings .eagle-switch input:checked + .slider{ background:var(--x-fg-brand,#1D9BF0); }
+.eagle-settings .eagle-tpl{ width:100%; box-sizing:border-box; min-height:72px; padding:calc(var(--spacing,4px) * 2.5) calc(var(--spacing,4px) * 3); border:1px solid var(--x-border-hover,rgba(128,128,128,.35)); border-radius:10px; background:transparent; color:var(--x-fg-primary,#0f1419); font:13px/20px Consolas,monospace; outline:none; resize:vertical; }
+.eagle-settings .eagle-tpl:focus{ border-color:var(--x-fg-brand,#1D9BF0); box-shadow:0 0 0 1px var(--x-fg-brand,#1D9BF0); }
+.eagle-settings .eagle-ph{ display:flex; flex-wrap:wrap; gap:calc(var(--spacing,4px) * 2); margin-top:calc(var(--spacing,4px) * 2.5); }
+.eagle-settings .eagle-ph span,.eagle-settings .eagle-ph button{ padding:var(--spacing,4px) calc(var(--spacing,4px) * 3); border:1px solid var(--x-border-hover,rgba(128,128,128,.3)); border-radius:9999px; background:transparent; color:var(--x-fg-secondary,#536471); font-family:inherit; font-size:12px; line-height:16px; font-weight:400; cursor:pointer; }
+.eagle-settings .eagle-ph span:hover,.eagle-settings .eagle-ph button:hover{ border-color:var(--x-fg-brand,#1D9BF0); background:rgba(29,155,240,.08); background:color-mix(in srgb,var(--x-fg-brand,#1D9BF0) 8%,transparent); color:var(--x-fg-brand,#1D9BF0); }
+.eagle-settings .eagle-preview{ margin-top:calc(var(--spacing,4px) * 2.5); padding:calc(var(--spacing,4px) * 2.5) calc(var(--spacing,4px) * 3); border:0; border-radius:10px; background:var(--x-bg-tertiary,rgba(128,128,128,.08)); color:var(--x-fg-secondary,#536471); font:12px/18px Consolas,monospace; }
+.eagle-settings .eagle-panel-foot{ gap:calc(var(--spacing,4px) * 3); padding:calc(var(--spacing,4px) * 3) calc(var(--spacing,4px) * 6) calc(var(--spacing,4px) * 4); border-top:1px solid var(--x-border-divider,rgba(128,128,128,.18)); }
+.eagle-settings .eagle-panel-foot .hint{ font-size:13px; line-height:18px; color:var(--x-fg-secondary,#536471); }
+.eagle-settings .eagle-btn{ display:inline-flex; align-items:center; justify-content:center; height:36px; padding:0 18px; border-radius:9999px; font-family:inherit; font-size:14px; line-height:1; font-weight:700; }
+.eagle-settings .eagle-btn.primary{ background:var(--x-btn-brand,#1D9BF0); color:var(--x-fg-on-brand,#fff); border-color:transparent; }
+.eagle-settings .eagle-btn.primary:hover{ background:var(--x-btn-brand-hover,var(--x-btn-brand,#1D9BF0)); }
+.eagle-settings .eagle-btn.ghost{ background:transparent; color:var(--x-fg-primary,#0f1419); border-color:var(--x-border-hover,rgba(128,128,128,.35)); }
+.eagle-settings .eagle-btn.ghost:hover{ background:var(--x-btn-ghost-hover,rgba(128,128,128,.08)); border-color:var(--x-border-active,rgba(128,128,128,.55)); color:var(--x-fg-primary,#0f1419); }
 `;
 
   function injectCSS() {
@@ -1017,66 +1077,116 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
     return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
-  let toastTimer = null;
-  function toast(html, ms) {
-    let e = document.getElementById("eagle-toast");
-    if (!e) {
-      e = el("div", "eagle-toast");
-      e.id = "eagle-toast";
-      document.body.appendChild(e);
-      // 事件委托：提示里的任何 [data-eagle-open] 元素都走这里。
-      // 优先读「容器自身」的属性 —— 这样整个提示条可点（对齐 Eagle 原生交互），
-      // 而不再依赖提示内部放一个按钮。
-      e.addEventListener("click", function (ev) {
-        let n = ev.target;
-        while (n) {
-          if (n.getAttribute && n.getAttribute("data-eagle-open")) {
-            ev.preventDefault();
-            ev.stopPropagation();
-            openEagleItem(n.getAttribute("data-item-id"));
-            return;
-          }
-          if (n === e) break;
-          n = n.parentElement;
-        }
-      });
-    }
-    // 每次显示都重置可点状态，避免上一条可点提示的属性残留到普通提示上
-    e.removeAttribute("data-eagle-open");
-    e.removeAttribute("data-item-id");
-    e.removeAttribute("title");
-    e.classList.remove("eagle-toast-clickable");
-    e.innerHTML = html;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => e.remove(), ms || 4000);
-    return e;
-  }
-
   /* =========================== 七、按钮 =========================== */
 
   const ICON_SVG = `
-<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-  <path class="eagle-badge" d="M12 2.2 4.6 9.4c-.3.3-.3.7 0 1l2 2c.3.3.7.3 1 0L12 8.1l4.4 4.3c.3.3.7.3 1 0l2-2c.3-.3.3-.7 0-1z"/>
-  <path class="eagle-badge" d="M3.2 15.1c0-.5.5-.9 1-.7l4.2 1.5c.5.2 1 .2 1.5 0l2.1-.9 2.1.9c.5.2 1 .2 1.5 0l4.2-1.5c.5-.2 1 .2 1 .7 0 3.3-2.7 6-6 6H9.2c-3.3 0-6-2.7-6-6z"/>
+<svg viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <path d="M13 4h-.8c-.58 0-.95 0-1.23.02-.27.03-.37.06-.42.09a1 1 0 0 0-.44.44c-.03.05-.06.15-.09.42-.02.28-.02.65-.02 1.23V7h1.8q.81 0 1.4.03c.4.03.78.1 1.16.3a3 3 0 0 1 1.31 1.3c.2.39.27.78.3 1.17q.04.59.03 1.4v1.6l3 1.56V11h2v6.64l-5-2.58v7.58l-6.5-3.36L3 22.64V11.2q0-.81.03-1.4c.03-.4.1-.78.3-1.16a3 3 0 0 1 1.3-1.31c.39-.2.78-.27 1.17-.3q.6-.04 1.4-.03H8v-.8q0-.81.03-1.4c.03-.4.1-.78.3-1.16a3 3 0 0 1 1.3-1.31c.39-.2.78-.27 1.17-.3q.59-.04 1.4-.03h.8zM7.2 9c-.58 0-.95 0-1.23.02-.27.03-.37.06-.42.09a1 1 0 0 0-.44.44c-.03.05-.06.15-.09.42-.02.28-.02.65-.02 1.23v8.16l4.5-2.33 4.5 2.33V11.2c0-.58 0-.95-.02-1.23a1 1 0 0 0-.09-.42 1 1 0 0 0-.44-.44 1 1 0 0 0-.42-.09C12.75 9 12.38 9 11.8 9z"/>
+  <path d="M20 4h3v2h-3v3h-2V6h-3V4h3V1h2z"/>
 </svg>`;
   const GEAR_SVG = `
-<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-  <g class="gear-stroke" stroke-linecap="round" stroke-linejoin="round">
-    <circle cx="12" cy="12" r="3.1"/>
-    <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6h.09A1.7 1.7 0 0 0 10.1 3.05V3a2 2 0 1 1 4 0v.09A1.7 1.7 0 0 0 15 4.6a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 9v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/>
-  </g>
+<svg viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <path d="m13.46 1.75.3.45c.82 1.24 1.19 1.65 1.55 1.81.32.15.82.17 2.24-.15l.54-.13 2.17 2.17-.12.54c-.33 1.43-.3 1.92-.16 2.25.17.36.57.72 1.82 1.55l.45.3v2.92l-.45.3c-1.25.83-1.65 1.2-1.82 1.55-.14.33-.17.82.16 2.25l.12.54-2.17 2.17-.54-.13c-1.42-.32-1.92-.3-2.24-.15-.36.16-.73.57-1.56 1.81l-.3.45h-2.91l-.3-.45c-.83-1.24-1.2-1.65-1.56-1.81-.32-.15-.82-.17-2.24.15l-.54.13-2.17-2.17.12-.54c.33-1.43.3-1.92.16-2.25-.17-.36-.57-.72-1.82-1.55l-.44-.3v-2.92l.44-.3c1.25-.83 1.65-1.2 1.82-1.55.14-.33.17-.82-.16-2.25l-.12-.54L5.9 3.73l.54.13c1.42.32 1.92.3 2.24.15.36-.16.73-.57 1.56-1.81l.3-.45zm-1.86 2c-.63.93-1.25 1.7-2.09 2.08-.87.4-1.84.33-2.98.1l-.61.6c.23 1.14.3 2.11-.1 2.99-.38.84-1.14 1.45-2.07 2.09v.78c.93.64 1.7 1.25 2.08 2.1.4.87.32 1.84.09 2.97l.61.61c1.14-.23 2.1-.3 2.98.1.84.38 1.46 1.15 2.1 2.08h.78c.63-.93 1.25-1.7 2.09-2.08.88-.4 1.84-.33 2.98-.1l.61-.6c-.23-1.14-.3-2.11.1-2.99.38-.84 1.15-1.45 2.08-2.09v-.78c-.93-.64-1.7-1.25-2.09-2.1-.4-.87-.32-1.84-.09-2.97l-.61-.62c-1.14.24-2.1.31-2.98-.09-.84-.38-1.46-1.15-2.1-2.08zM14 12a2 2 0 1 0-4 0 2 2 0 0 0 4 0m2 0a4 4 0 1 1-8 0 4 4 0 0 1 8 0"/>
 </svg>`;
 
-  const BTN_TITLE = "保存原视频/原图到 Eagle\n（右键切换是否弹出分类面板）";
-  const WAITING_TITLE = "正在获取视频地址…\n先点一下播放，地址到手后即可收藏";
+  const BTN_TITLE = "保存到 Eagle";
+  const WAITING_TITLE = "等待视频地址";
+
+  let eagleTipEl = null;
+  let eagleTipOwner = null;
+  let eagleTipShowTimer = null;
+  let eagleTipHideTimer = null;
+
+  function ensureTipBubble() {
+    if (!eagleTipEl || !eagleTipEl.isConnected) {
+      eagleTipEl = el("div", "eagle-tip-bubble");
+      eagleTipEl.setAttribute("role", "tooltip");
+      document.body.appendChild(eagleTipEl);
+    }
+    return eagleTipEl;
+  }
+
+  function placeTipBubble(btn, bubble) {
+    if (!btn || !btn.isConnected || !bubble) return false;
+    const r = btn.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) return false;
+    const spacing = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--spacing")) || 4;
+    const br = bubble.getBoundingClientRect();
+    const left = Math.min(Math.max(8, r.left + r.width / 2 - br.width / 2), Math.max(8, innerWidth - br.width - 8));
+    bubble.style.left = Math.round(left) + "px";
+    bubble.style.top = Math.round(r.bottom + spacing) + "px";
+    return true;
+  }
+
+  function showTipNow(btn, text) {
+    if (!btn || !btn.isConnected || !text) return;
+    const bubble = ensureTipBubble();
+    clearTimeout(eagleTipHideTimer);
+    bubble.textContent = text;
+    bubble.classList.remove("show");
+    if (!placeTipBubble(btn, bubble)) return;
+    void bubble.offsetWidth;
+    bubble.classList.add("show");
+    eagleTipOwner = btn;
+  }
+
+  function scheduleButtonTip(btn, delay) {
+    if (!btn) return;
+    clearTimeout(eagleTipShowTimer);
+    const text = btn.dataset.eagleTip || "";
+    if (!text) return;
+    if (delay > 0) {
+      eagleTipShowTimer = setTimeout(() => {
+        if (btn.matches(":hover") || document.activeElement === btn) showTipNow(btn, btn.dataset.eagleTip || "");
+      }, delay);
+    } else {
+      showTipNow(btn, text);
+    }
+  }
+
+  function hideButtonTip(btn) {
+    if (btn && eagleTipOwner && eagleTipOwner !== btn) return;
+    clearTimeout(eagleTipShowTimer);
+    clearTimeout(eagleTipHideTimer);
+    if (eagleTipEl) eagleTipEl.classList.remove("show");
+    eagleTipOwner = null;
+  }
+
+  function setButtonTip(btn, text) {
+    if (!btn) return;
+    clearTimeout(btn._eagleTipTimer);
+    const changed = btn.dataset.eagleTip !== text;
+    btn.dataset.eagleTip = text;
+    btn.setAttribute("aria-label", text);
+    btn.removeAttribute("title");
+    if (changed && eagleTipOwner === btn) showTipNow(btn, text);
+  }
+
+  function flashButtonTip(btn, text, ms) {
+    if (!btn) return;
+    clearTimeout(btn._eagleTipTimer);
+    setButtonTip(btn, text);
+    showTipNow(btn, text);
+    btn._eagleTipTimer = setTimeout(() => {
+      btn._eagleTipTimer = null;
+      hideButtonTip(btn);
+    }, ms || 2500);
+  }
+
+  function bindButtonTip(btn) {
+    if (!btn) return;
+    btn.addEventListener("pointerenter", () => scheduleButtonTip(btn, 250));
+    btn.addEventListener("pointerleave", () => hideButtonTip(btn));
+    btn.addEventListener("focus", () => scheduleButtonTip(btn, 0));
+    btn.addEventListener("blur", () => hideButtonTip(btn));
+  }
 
   function makeBarButton(article) {
     const wrap = el("div", "eagle-bar-wrap");
 
     const btn = el("button", "eagle-bar-btn", ICON_SVG);
     btn.type = "button";
-    btn.title = BTN_TITLE;
-    btn.setAttribute("aria-label", "保存媒体到 Eagle");
+    setButtonTip(btn, BTN_TITLE);
     btn.addEventListener("click", (ev) => {
       ev.preventDefault(); ev.stopPropagation();
       handleClick(btn, article);
@@ -1085,18 +1195,20 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
       ev.preventDefault(); ev.stopPropagation();
       const now = !getCfg("askCategory");
       setCfg("askCategory", now);
-      toast("点击按钮" + (now ? "会先弹出<b>分类面板</b>" : "将<b>直接保存</b>，不再询问"));
+      flashButtonTip(btn, now ? "保存前选择文件夹" : "直接保存", 2500);
+      setTimeout(() => syncButton(btn, article), 2500);
     });
     wrap.appendChild(btn);
 
     const gear = el("button", "eagle-bar-btn eagle-gear", GEAR_SVG);
     gear.type = "button";
-    gear.title = "Eagle 收藏设置（媒体类型、文件名格式等）";
-    gear.setAttribute("aria-label", "Eagle 收藏设置");
+    setButtonTip(gear, "收藏设置");
     gear.addEventListener("click", (ev) => {
       ev.preventDefault(); ev.stopPropagation();
       openSettingsPanel(article);
     });
+    bindButtonTip(btn);
+    bindButtonTip(gear);
     wrap.appendChild(gear);
 
     return wrap;
@@ -1118,12 +1230,252 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
         let hit = 0;
         for (const b of btns) {
           const l = (b.getAttribute("aria-label") || "").toLowerCase();
-          if (/reply|repost|retweet|like|bookmark|share|grok|转发|回复|喜欢|书签|分享|書籤|回覆|轉發|喜歡/.test(l)) hit++;
+          if (/reply|repost|retweet|like|bookmark|share|grok|转发|回复|喜欢|书签|分享|書籤|回覆|轉發|喜歡|답글|리포스트|마음에 들어요|북마크|공유|répondre|republier|aimer|partager|antworten|teilen|gefällt|liken|responder|me gusta|compartir|rispondi|mi piace|condividi|repondre/.test(l)) hit++;
         }
         if (hit >= 2) return g;
       }
       return groups.length ? groups[groups.length - 1] : null;
     } catch (e) { return null; }
+  }
+
+  function findShareControl(bar) {
+    if (!bar) return null;
+    try {
+      const marked = bar.querySelector('[data-engagement-action="share"]');
+      if (marked) {
+        const el = marked.matches("button,a") ? marked : marked.querySelector("button,a");
+        if (el) return el;
+      }
+      const legacy = bar.querySelector('[data-testid="share"]');
+      if (legacy) {
+        const el = legacy.matches("button,a") ? legacy : legacy.querySelector("button,a");
+        if (el) return el;
+      }
+      for (const el of bar.querySelectorAll("button,a")) {
+        if (el.closest(".eagle-bar-wrap")) continue;
+        const l = (el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "");
+        if (/(^|[^a-z])share([^a-z]|$)|分享|共有|공유|partager|teilen|compartir|compartilhar|condividi/i.test(l)) return el;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  // Walk up from the native Share control until its parent also owns another
+  // action control. That parent is the real layout container (flex row / cluster).
+  function findButtonInsertPoint(bar, shareRef) {
+    try {
+      let anchor = shareRef;
+      let p = anchor.parentElement;
+      while (p && p !== bar) {
+        if (p.querySelector('[data-engagement-action="reply"], [data-engagement-action="retweet"], [data-engagement-action="like"]')) break;
+        const controls = Array.from(p.querySelectorAll("button,a")).filter((el) => !el.closest(".eagle-bar-wrap"));
+        if (controls.length !== 1) break;
+        anchor = p;
+        p = p.parentElement;
+      }
+      return { anchor, parent: anchor && anchor.parentElement };
+    } catch (e) { return null; }
+  }
+
+  function findNativeIconPitch(shareRef, point) {
+    try {
+      if (!point || !point.parent) return 0;
+      const sr = shareRef.getBoundingClientRect();
+      const shareCenter = sr.left + sr.width / 2;
+      const maxSide = Math.max(sr.width, sr.height) * 2.6;
+      let sib = point.anchor ? point.anchor.previousElementSibling : null;
+      while (sib) {
+        if (!sib.matches(".eagle-bar-wrap")) {
+          const ctrl = sib.matches("button,a") ? sib : (sib.querySelector("button,a") || sib);
+          if (!(ctrl.textContent || "").trim()) {
+            const r = ctrl.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0 && r.width <= maxSide && r.height <= maxSide) {
+              const pitch = Math.abs(shareCenter - (r.left + r.width / 2));
+              if (pitch > 0) return pitch;
+            }
+          }
+        }
+        sib = sib.previousElementSibling;
+      }
+    } catch (e) {}
+    return 0;
+  }
+
+  function glyphClientRect(owner) {
+    try {
+      const svg = owner && (owner.matches && owner.matches("svg") ? owner : owner.querySelector("svg"));
+      if (!svg) return null;
+      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+      const parts = svg.querySelectorAll("path,circle,line,rect,polyline,polygon,ellipse");
+      for (const part of parts) {
+        const r = part.getBoundingClientRect();
+        if (!(r.width > 0 && r.height > 0)) continue;
+        left = Math.min(left, r.left); top = Math.min(top, r.top);
+        right = Math.max(right, r.right); bottom = Math.max(bottom, r.bottom);
+      }
+      if (!isFinite(left)) return svg.getBoundingClientRect();
+      return { left, top, right, bottom, width: right - left, height: bottom - top };
+    } catch (e) { return null; }
+  }
+
+  function findNativeVisualGap(shareRef, point) {
+    try {
+      if (!point || !point.parent) return 0;
+      const sr = glyphClientRect(shareRef, false);
+      if (!sr || !(sr.width > 0)) return 0;
+      let sib = point.anchor ? point.anchor.previousElementSibling : null;
+      while (sib) {
+        if (!sib.matches(".eagle-bar-wrap")) {
+          const ctrl = sib.matches("button,a") ? sib : (sib.querySelector("button,a") || sib);
+          if (!(ctrl.textContent || "").trim()) {
+            const pr = glyphClientRect(ctrl, false);
+            if (pr && pr.width > 0) {
+              const gap = sr.left - pr.right;
+              if (gap > -4 && gap < 48) return gap;
+            }
+          }
+        }
+        sib = sib.previousElementSibling;
+      }
+    } catch (e) {}
+    return 0;
+  }
+
+  // Read the layout and visual layers from the native Share control instead of
+  // hard-coding one browser's pixel values. Our buttons take the same layout
+  // footprint as the native anchor; the larger hover circle is painted by an
+  // absolutely positioned ::before so it never affects layout.
+  function readNativeButtonMetrics(shareRef, point) {
+    const rr = shareRef.getBoundingClientRect();
+    const ar = point && point.anchor ? point.anchor.getBoundingClientRect() : rr;
+    const slotW = ar.width > 0 ? ar.width : rr.width;
+    const slotH = ar.height > 0 ? ar.height : rr.height;
+    let gap = 0;
+    try {
+      if (point && point.parent) {
+        const cs = getComputedStyle(point.parent);
+        const g = parseFloat(cs.columnGap);
+        if (isFinite(g) && g >= 0) gap = g;
+      }
+    } catch (e) {}
+    const svg = shareRef.querySelector("svg");
+    const ir = svg ? svg.getBoundingClientRect() : null;
+    const icon = ir && ir.width > 0 ? ir.width : Math.min(slotW, slotH) * 0.94;
+    const nativePitch = findNativeIconPitch(shareRef, point);
+    let pitch = slotW + gap;
+    if (nativePitch >= Math.min(slotW, slotH) * 0.8 && nativePitch <= Math.max(slotW, slotH) * 2.6) pitch = nativePitch;
+    const nativeGap = findNativeVisualGap(shareRef, point);
+    let ring = Math.max(rr.width, rr.height, slotW, slotH);
+    try {
+      for (const node of shareRef.querySelectorAll("div,span")) {
+        const nr = node.getBoundingClientRect();
+        if (nr.width > 0 && nr.height > 0 && nr.width <= 96 && nr.height <= 96) {
+          ring = Math.max(ring, nr.width, nr.height);
+        }
+      }
+    } catch (e) {}
+    // Legacy X action bars paint the hover circle as an absolutely positioned
+    // child with an 8px overhang on every side. Keep that minimum even if the
+    // child is not queryable yet when the button is first injected.
+    if (!shareRef.hasAttribute("data-engagement-action")) {
+      ring = Math.max(ring, slotW + 16);
+    }
+    // Layout boxes keep X's native slot footprint (so hit areas never overlap);
+    // the larger hover circle is painted by ::before and does not affect layout.
+    const innerGap = Math.max(0, pitch - slotW);
+    const runWidth = 2 * slotW + innerGap;
+    return {
+      slotW: Math.round(slotW * 100) / 100,
+      slotH: Math.round(slotH * 100) / 100,
+      gap: Math.round(innerGap * 100) / 100,
+      pitch: Math.round(pitch * 100) / 100,
+      icon: Math.round(icon * 100) / 100,
+      ring: Math.round(ring * 100) / 100,
+      runWidth: Math.round(runWidth * 100) / 100,
+      nativeGap: Math.round(nativeGap * 100) / 100,
+    };
+  }
+
+  function applyButtonMetrics(wrap, m) {
+    if (!wrap || !m) return;
+    wrap.style.removeProperty("margin-left");
+    const second = wrap.querySelectorAll(".eagle-bar-btn")[1];
+    if (second) second.style.removeProperty("margin-left");
+    if (m.slotW > 0) wrap.style.setProperty("--eagle-slot-w", m.slotW + "px");
+    if (m.slotH > 0) wrap.style.setProperty("--eagle-slot-h", m.slotH + "px");
+    wrap.style.setProperty("--eagle-gap", m.gap + "px");
+    if (m.icon > 0) wrap.style.setProperty("--eagle-icon", m.icon + "px");
+    if (m.ring > 0) wrap.style.setProperty("--eagle-ring-size", m.ring + "px");
+    if (m.runWidth > 0) wrap.style.setProperty("--eagle-run-width", m.runWidth + "px");
+  }
+
+  function alignButtonSeam(wrap, shareRef, pitch) {
+    if (!wrap || !shareRef || !(pitch > 0)) return;
+    try {
+      const first = wrap.querySelector(".eagle-bar-btn");
+      if (!first) return;
+      const sr = shareRef.getBoundingClientRect();
+      const fr = first.getBoundingClientRect();
+      if (sr.width <= 0 || fr.width <= 0) return;
+      const actual = (fr.left + fr.width / 2) - (sr.left + sr.width / 2);
+      const seam = Math.round((pitch - actual) * 100) / 100;
+      if (Math.abs(seam) > 0.05 && Math.abs(seam) < 48) wrap.style.marginLeft = seam + "px";
+    } catch (e) {}
+  }
+
+  // Optical spacing: X's own icons have different transparent margins inside
+  // their 24x24 viewBoxes, so equal DOM boxes do not mean equal visible gaps.
+  // Match the measured edge-to-edge gap of the two native icons beside us.
+  function alignButtonSpacing(wrap, shareRef, point, m) {
+    try {
+      const buttons = wrap.querySelectorAll(".eagle-bar-btn");
+      const first = buttons[0], second = buttons[1];
+      const sr = glyphClientRect(shareRef, false);
+      const fr = glyphClientRect(first, false);
+      if (m.nativeGap > 0 && sr && fr && fr.width > 0) {
+        const adjust = m.nativeGap - (fr.left - sr.right);
+        const cur = parseFloat(wrap.style.marginLeft) || 0;
+        if (Math.abs(adjust) > 0.03 && Math.abs(adjust) < 24) wrap.style.marginLeft = (cur + adjust) + "px";
+        const f2 = glyphClientRect(first, false);
+        const s2 = glyphClientRect(second);
+        if (f2 && s2 && s2.width > 0) {
+          const adjust2 = m.nativeGap - (s2.left - f2.right);
+          const cur2 = parseFloat(getComputedStyle(second).marginLeft) || 0;
+          if (Math.abs(adjust2) > 0.03 && Math.abs(adjust2) < 24) second.style.marginLeft = (cur2 + adjust2) + "px";
+        }
+      } else {
+        alignButtonSeam(wrap, shareRef, m.pitch);
+      }
+    } catch (e) {
+      alignButtonSeam(wrap, shareRef, m.pitch);
+    }
+  }
+
+  function refreshOwnedMetrics() {
+    let articles = [];
+    try { articles = Array.from(document.querySelectorAll("article")); } catch (e) { return; }
+    for (const art of articles) {
+      const wrap = ownedWrap(art);
+      if (!wrap) continue;
+      let shareRef = wrap._eagleShare;
+      let anchor = wrap._eagleAnchor;
+      if (!shareRef || !shareRef.isConnected || !anchor || !anchor.isConnected) {
+        const bar = findActionBar(art);
+        shareRef = bar ? findShareControl(bar) : null;
+        const point = shareRef ? findButtonInsertPoint(bar, shareRef) : null;
+        anchor = point && point.anchor;
+        if (!shareRef || !anchor) continue;
+        wrap._eagleShare = shareRef;
+        wrap._eagleAnchor = anchor;
+      }
+      const parent = anchor.parentElement;
+      if (!parent) continue;
+      const point = { anchor: anchor, parent: parent };
+      const m = readNativeButtonMetrics(shareRef, point);
+      if (!(m.slotW > 0 && m.slotH > 0 && m.ring > 0 && m.icon > 0)) continue;
+      applyButtonMetrics(wrap, m);
+      alignButtonSpacing(wrap, shareRef, point, m);
+    }
   }
 
   function ownedWrap(article) {
@@ -1139,15 +1491,18 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
     if (!btn || !article) return;
     if (btn.classList.contains("eagle-busy") || btn.classList.contains("eagle-pending")) return;
     btn.classList.remove("eagle-saved", "eagle-fail", "eagle-waiting");
-    btn.title = BTN_TITLE;
+    setButtonTip(btn, BTN_TITLE);
     const media = collectMedia(article);
     if (!media.hasMedia) return;
     if (media.pending > 0) {
       btn.classList.add("eagle-waiting");
-      btn.title = WAITING_TITLE;
+      setButtonTip(btn, WAITING_TITLE);
       return;
     }
-    if (isArticleSaved(article, media)) btn.classList.add("eagle-saved");
+    if (isArticleSaved(article, media)) {
+      btn.classList.add("eagle-saved");
+      setButtonTip(btn, "已保存到 Eagle");
+    }
   }
 
   function syncAllButtons() {
@@ -1175,7 +1530,19 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
       const bar = findActionBar(art);
       if (!bar) continue;
       const wrap = makeBarButton(art);
-      try { bar.appendChild(wrap); } catch (e) { continue; }
+      const shareRef = findShareControl(bar);
+      const point = shareRef ? findButtonInsertPoint(bar, shareRef) : null;
+      if (shareRef && point && point.parent) {
+        const m = readNativeButtonMetrics(shareRef, point);
+        if (!(m.slotW > 0 && m.slotH > 0 && m.ring > 0 && m.icon > 0)) continue;
+        applyButtonMetrics(wrap, m);
+        try { point.parent.insertBefore(wrap, point.anchor.nextSibling); } catch (e) { continue; }
+        wrap._eagleShare = shareRef;
+        wrap._eagleAnchor = point.anchor;
+        alignButtonSpacing(wrap, shareRef, point, m);
+      } else {
+        try { bar.appendChild(wrap); } catch (e) { continue; }
+      }
       syncButton(wrap.querySelector(".eagle-bar-btn"), art);
     }
   }
@@ -1184,21 +1551,25 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
 
   async function handleClick(btn, article) {
     if (btn.classList.contains("eagle-busy")) return;
+    if (btn.classList.contains("eagle-pending")) {
+      flashButtonTip(btn, "等待下载完成", 1500);
+      return;
+    }
+    if (btn.classList.contains("eagle-saved")) {
+      flashButtonTip(btn, "已保存到 Eagle", 1500);
+      return;
+    }
     const media = collectMedia(article);
     const targets = media.targets;
     if (media.pending > 0) {
       btn.classList.add("eagle-waiting");
-      btn.title = WAITING_TITLE;
-      toast("视频地址还没抓到，请先点一下播放，等地址到手后再点收藏。");
+      flashButtonTip(btn, WAITING_TITLE, 2000);
       return;
     }
     if (!targets.length) {
       btn.classList.add("eagle-fail");
-      toast(
-        "这条推文里没找到可收藏的媒体。" +
-          "<br><span style='color:#888'>可点旁边的齿轮检查「收藏哪些媒体」设置</span>"
-      );
-      setTimeout(() => btn.classList.remove("eagle-fail"), 2500);
+      flashButtonTip(btn, "没有可保存的媒体", 2500);
+      setTimeout(() => { btn.classList.remove("eagle-fail"); syncButton(btn, article); }, 2500);
       return;
     }
     if (getCfg("askCategory")) {
@@ -1210,7 +1581,7 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
 
   async function doSaveAll(btn, targets, article, extra) {
     btn.classList.add("eagle-busy");
-    btn.title = "正在保存到 Eagle…";
+    flashButtonTip(btn, "正在保存…", 1500);
     const total = targets.length;
     const results = [];   // { index, url, name, item, error }
     if (!library.loaded) { try { await loadLibraryIndex(); } catch (e) {} }
@@ -1228,8 +1599,10 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
          - 先全部提交完，再统一确认，能保证"点一次 = 全部送出去"。 */
     for (let i = 0; i < total; i++) {
       const t = targets[i];
-      const baseName = (extra && extra.name && total === 1) ? extra.name : buildName(article, t.url);
-      const name = applySeq(baseName, i, total);
+      const rawBase = (extra && extra.name && total === 1) ? extra.name : buildName(article, t.url);
+      const safeBase = sanitizeNamePart(rawBase).trim() || "twitter media";
+      const suffixLen = applySeq("", i, total).length;
+      const name = applySeq(safeBase.slice(0, Math.max(1, MAX_NAME_LEN - suffixLen)).trim(), i, total);
       try {
         const r = await submitOne(t.url, name, extra, article);
         if (r && r.started) {
@@ -1260,7 +1633,7 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
     }
 
     btn.classList.remove("eagle-busy");
-    btn.title = BTN_TITLE;
+    setButtonTip(btn, BTN_TITLE);
     const okItems = results.filter((r) => r.item).map((r) => r.item);
     const pendingList = results.filter((r) => r.pending);
     const badList = results.filter((r) => !r.item && !r.pending);
@@ -1269,22 +1642,18 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
       // 只有 Eagle 明确拒绝（提交阶段就失败）才算真失败
       btn.classList.add("eagle-fail");
       const reason = badList[0] && (badList[0].error || "未知原因");
-      toast(
-        "Eagle 没有保存成功。<br><span style='color:#bbb'>" + escapeHtml(String(reason).slice(0, 120)) + "</span><br>" +
-          "<span style='color:#888'>共 " + badList.length + " 项失败</span>" +
-          (okItems.length || pendingList.length
-            ? "<br><span style='color:#888'>另有 " + (okItems.length + pendingList.length) + " 项已提交</span>"
-            : ""),
-        10000
-      );
-      setTimeout(() => { btn.classList.remove("eagle-fail"); syncButton(btn, article); }, 3000);
+      const shortReason = String(reason).replace(/\s+/g, " ").trim().slice(0, 36);
+      flashButtonTip(btn, "保存失败：" + shortReason + (badList.length > 1 ? "（" + badList.length + " 项）" : ""), 5000);
+      log("保存失败：" + String(reason).slice(0, 160) + "（" + badList.length + " 项）");
+      setTimeout(() => { btn.classList.remove("eagle-fail"); syncButton(btn, article); }, 5000);
     } else if (pendingList.length) {
       // Eagle 已接受、只是还没在库里确认到：等它自己的通知/入库完成。
       btn.classList.add("eagle-pending");
-      btn.title = "已提交给 Eagle，正在等待下载完成…";
+      flashButtonTip(btn, "等待下载完成", 2500);
       setTimeout(() => { btn.classList.remove("eagle-pending"); syncButton(btn, article); }, 4000);
     } else {
       btn.classList.add("eagle-saved");
+      setButtonTip(btn, "已保存到 Eagle");
       if (getCfg("autoOpen") && okItems[0] && okItems[0].id) {
         setTimeout(() => openEagleItem(okItems[0].id), 700);
       }
@@ -1364,25 +1733,23 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
   const PLACEHOLDERS = [
     ["{user-name}", "显示名"],
     ["{user-id}", "用户名"],
-    ["{status-id}", "推文ID"],
+    ["{status-id}", "帖子 ID"],
     ["{date-time}", "时间"],
-    ["{full-text}", "推文内容"],
+    ["{full-text}", "帖子正文"],
     ["{file-name}", "文件名"],
     ["{file-type}", "扩展名"],
   ];
 
-  const HEAD_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="#1a1a1a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-  <rect x="2.5" y="3.5" width="19" height="17" rx="3"/><path d="M3 8h4l2 2h12"/><path d="M3 16h11l2-2h5"/>
-  <circle cx="8" cy="8" r="1.5" fill="#1a1a1a" stroke="none"/><circle cx="16" cy="16" r="1.5" fill="#1a1a1a" stroke="none"/></svg>`;
+  const HEAD_ICON = ICON_SVG;
 
   function segIcon(kind) {
     const box = (inner, stroke) =>
       `<svg class="ico" viewBox="0 0 40 30" xmlns="http://www.w3.org/2000/svg">
         <rect x="1" y="1" width="38" height="28" rx="5" fill="#fff" stroke="${stroke || "#dcdcdc"}"/>
         ${inner}</svg>`;
-    if (kind === "video") return box(`<rect x="7" y="7" width="15" height="16" rx="2.5" fill="#eef3f9" stroke="#bcc9d9"/><path d="M24 15l9 5.5-9 5.5z" fill="#3B9BFF"/>`);
-    if (kind === "image") return box(`<circle cx="12" cy="11" r="2.6" fill="#3B9BFF"/><path d="M5 24l8-9 6 6 4-3 12 6z" fill="#cfe0f5"/>`);
-    if (kind === "all") return box(`<path d="M5 24l7-8 5 5 4-3 14 6z" fill="#cfe0f5"/><circle cx="11" cy="11" r="2.4" fill="#3B9BFF"/><rect x="25" y="6" width="10" height="9" rx="2" fill="#3B9BFF"/>`);
+    if (kind === "video") return box(`<rect x="7" y="7" width="15" height="16" rx="2.5" fill="#eef3f9" stroke="#bcc9d9"/><path d="M24 15l9 5.5-9 5.5z" fill="#1D9BF0"/>`);
+    if (kind === "image") return box(`<circle cx="12" cy="11" r="2.6" fill="#1D9BF0"/><path d="M5 24l8-9 6 6 4-3 12 6z" fill="#cfe0f5"/>`);
+    if (kind === "all") return box(`<path d="M5 24l7-8 5 5 4-3 14 6z" fill="#cfe0f5"/><circle cx="11" cy="11" r="2.4" fill="#1D9BF0"/><rect x="25" y="6" width="10" height="9" rx="2" fill="#1D9BF0"/>`);
     return box(`<circle cx="20" cy="15" r="8.5" fill="none" stroke="#c2c2c2" stroke-width="2"/><path d="M14 9l12 12" stroke="#c2c2c2" stroke-width="2"/>`);
   }
 
@@ -1396,6 +1763,7 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
     const input = document.createElement("input");
     input.type = "checkbox";
     input.checked = !!checked;
+    input.setAttribute("aria-label", title);
     input.addEventListener("change", () => onChange(input.checked));
     sw.appendChild(input);
     sw.appendChild(el("span", "slider"));
@@ -1403,29 +1771,79 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
     return row;
   }
 
-  function openSettingsPanel(article) {
-    const old = document.getElementById("eagle-panel-mask");
-    if (old) old.remove();
+  function closeEaglePanels() {
+    for (const id of ["eagle-panel-mask", "eagle-cat-mask"]) {
+      const old = document.getElementById(id);
+      if (!old) continue;
+      if (typeof old._eagleClose === "function") old._eagleClose();
+      else old.remove();
+    }
+  }
 
-    const mask = el("div", "eagle-panel-mask");
+  function initDialog(mask, panel, initialFocus) {
+    mask.setAttribute("role", "dialog");
+    mask.setAttribute("aria-modal", "true");
+    mask._prevFocus = document.activeElement;
+    panel.tabIndex = -1;
+    setTimeout(() => {
+      try {
+        const target = initialFocus || mask.querySelector("button, input, textarea, select, [tabindex]") || panel;
+        if (target && typeof target.focus === "function") target.focus({ preventScroll: true });
+      } catch (e) {}
+    }, 0);
+  }
+
+  function dialogKeyHandler(mask, close) {
+    return function (e) {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        close();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const focusables = Array.from(mask.querySelectorAll('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])'))
+        .filter((node) => { const r = node.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+      if (!focusables.length) return;
+      const first = focusables[0], last = focusables[focusables.length - 1];
+      if (e.shiftKey && (document.activeElement === first || !mask.contains(document.activeElement))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (document.activeElement === last || !mask.contains(document.activeElement))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+  }
+
+  function openSettingsPanel(article) {
+    closeEaglePanels();
+
+    const mask = el("div", "eagle-panel-mask eagle-settings-mask");
     mask.id = "eagle-panel-mask";
-    const panel = el("div", "eagle-panel");
+    const panel = el("div", "eagle-panel eagle-settings");
+    try {
+      const rootStyle = getComputedStyle(document.documentElement);
+      const hasXTokens = rootStyle.getPropertyValue("--x-bg-primary").trim() || rootStyle.getPropertyValue("--x-modal-bg").trim();
+      if (!hasXTokens && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches) panel.classList.add("eagle-settings-dark");
+    } catch (e) {}
 
     const head = el("div", "eagle-panel-head");
-    head.innerHTML = HEAD_ICON + "<span>收藏设置</span>";
+    head.innerHTML = HEAD_ICON + '<span id="eagle-settings-title">收藏设置</span>';
     panel.appendChild(head);
 
     const body = el("div", "eagle-panel-body");
 
     /* 卡片 1：收藏哪些媒体（分段卡片，对照官方"弹窗式/吸底式/禁用"） */
     const card1 = el("div", "eagle-card");
-    card1.appendChild(el("div", "eagle-card-title", "收藏哪些媒体"));
+    card1.appendChild(el("div", "eagle-card-title", "收藏媒体"));
     const seg = el("div", "eagle-seg");
+    seg.setAttribute("role", "radiogroup");
+    seg.setAttribute("aria-label", "收藏媒体");
     const SEGS = [
-      { key: "all", label: "视频 + 图片", v: true, i: true },
+      { key: "all", label: "全部", v: true, i: true },
       { key: "video", label: "仅视频", v: true, i: false },
       { key: "image", label: "仅图片", v: false, i: true },
-      { key: "none", label: "禁用", v: false, i: false },
+      { key: "none", label: "关闭", v: false, i: false },
     ];
     function currentSegKey() {
       const v = !!getCfg("catchVideo"), i = !!getCfg("catchImage");
@@ -1435,14 +1853,26 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
     const segEls = [];
     for (const s of SEGS) {
       const item = el("div", "eagle-seg-item" + (currentSegKey() === s.key ? " on" : ""));
+      item.setAttribute("role", "radio");
+      item.setAttribute("aria-checked", currentSegKey() === s.key ? "true" : "false");
+      item.setAttribute("aria-label", s.label);
+      item.tabIndex = 0;
       item.innerHTML = segIcon(s.key) + '<span class="lbl">' + s.label + "</span>";
-      item.addEventListener("click", () => {
+      const selectSeg = () => {
         setCfg("catchVideo", s.v);
         setCfg("catchImage", s.i);
-        segEls.forEach((x) => x.el.classList.toggle("on", x.s.key === s.key));
-        hint.textContent = "已设为：" + s.label;
+        segEls.forEach((x) => {
+          const on = x.s.key === s.key;
+          x.el.classList.toggle("on", on);
+          x.el.setAttribute("aria-checked", on ? "true" : "false");
+        });
+        hint.textContent = "已保存";
         scheduleSync();
         updatePreview();
+      };
+      item.addEventListener("click", selectSeg);
+      item.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectSeg(); }
       });
       segEls.push({ el: item, s: s });
       seg.appendChild(item);
@@ -1460,8 +1890,9 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
 
     const phBox = el("div", "eagle-ph");
     for (const [ph, label] of PLACEHOLDERS) {
-      const chip = el("span", null, escapeHtml(ph));
-      chip.title = label + "（点击插入）";
+      const chip = el("button", null, escapeHtml(ph));
+      chip.type = "button";
+      chip.title = "插入：" + label;
       chip.addEventListener("click", () => {
         const s = tpl.selectionStart == null ? tpl.value.length : tpl.selectionStart;
         const e2 = tpl.selectionEnd == null ? tpl.value.length : tpl.selectionEnd;
@@ -1479,20 +1910,20 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
 
     /* 卡片 3：行为 */
     const card3 = el("div", "eagle-card");
-    card3.appendChild(rowSwitch("保存前弹出分类面板", "点击 Eagle 按钮时先选文件夹、加标签、写注释。", getCfg("askCategory"), (v) => setCfg("askCategory", v)));
-    card3.appendChild(rowSwitch("收藏引用推文里的媒体", "推文里引用了别人的推文时，是否把引用内容里的视频/图片也一起收藏。默认关闭。", getCfg("catchQuoteImage"), (v) => {
+    card3.appendChild(rowSwitch("保存前选择文件夹", "点击后先选文件夹、标签和备注。", getCfg("askCategory"), (v) => setCfg("askCategory", v)));
+    card3.appendChild(rowSwitch("收藏引用帖子中的媒体", "同时保存引用帖里的视频和图片。", getCfg("catchQuoteImage"), (v) => {
       setCfg("catchQuoteImage", v);
       scheduleSync();
       updatePreview();
     }));
-    card3.appendChild(rowSwitch("记住上次选择的文件夹与标签", "下次打开分类面板时自动带上。", getCfg("rememberFolder"), (v) => setCfg("rememberFolder", v)));
-    card3.appendChild(rowSwitch("保存成功后自动在 Eagle 中打开", "用 eagle:// 协议跳到刚收藏的那一项。", getCfg("autoOpen"), (v) => setCfg("autoOpen", v)));
+    card3.appendChild(rowSwitch("记住上次选择", "自动带上上次的文件夹和标签。", getCfg("rememberFolder"), (v) => setCfg("rememberFolder", v)));
+    card3.appendChild(rowSwitch("保存后打开 Eagle", "完成后跳转到 Eagle 中对应条目。", getCfg("autoOpen"), (v) => setCfg("autoOpen", v)));
     body.appendChild(card3);
 
     panel.appendChild(body);
 
     const foot = el("div", "eagle-panel-foot");
-    const hint = el("div", "hint", "设置会立即保存");
+    const hint = el("div", "hint", "更改会自动保存");
     foot.appendChild(hint);
     const right = el("div", null, "");
     right.style.display = "flex";
@@ -1508,6 +1939,8 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
 
     mask.appendChild(panel);
     document.body.appendChild(mask);
+    mask.setAttribute("aria-labelledby", "eagle-settings-title");
+    initDialog(mask, panel, panel.querySelector(".eagle-btn.primary") || null);
 
     const switchInputs = panel.querySelectorAll(".eagle-switch input");
 
@@ -1521,10 +1954,10 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
         preview.textContent = "(预览失败: " + e.message + ")";
       }
     }
-    tpl.addEventListener("input", updatePreview);
-    tpl.addEventListener("change", () => {
+    tpl.addEventListener("input", () => {
       setCfg("nameTemplate", tpl.value.trim() || DEFAULT_TEMPLATE);
-      hint.textContent = "文件名格式已保存";
+      hint.textContent = "已保存";
+      updatePreview();
     });
     updatePreview();
 
@@ -1537,7 +1970,11 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
       const arr = Array.prototype.slice.call(switchInputs);
       arr.forEach((inp, i) => { if (vals[i] !== undefined) inp.checked = !!vals[i]; });
       const cur = currentSegKey();
-      segEls.forEach((x) => x.el.classList.toggle("on", x.s.key === cur));
+      segEls.forEach((x) => {
+        const on = x.s.key === cur;
+        x.el.classList.toggle("on", on);
+        x.el.setAttribute("aria-checked", on ? "true" : "false");
+      });
       hint.textContent = "已恢复默认";
       updatePreview();
       scheduleSync();
@@ -1547,9 +1984,11 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
       setCfg("nameTemplate", tpl.value.trim() || DEFAULT_TEMPLATE);
       mask.remove();
       document.removeEventListener("keydown", onKey, true);
+      try { if (mask._prevFocus && mask._prevFocus.isConnected) mask._prevFocus.focus({ preventScroll: true }); } catch (e) {}
       scheduleSync();
     }
-    function onKey(e) { if (e.key === "Escape") { e.stopPropagation(); close(); } }
+    mask._eagleClose = close;
+    const onKey = dialogKeyHandler(mask, close);
     document.addEventListener("keydown", onKey, true);
     mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
     okBtn.addEventListener("click", close);
@@ -1562,13 +2001,17 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
 
   async function getFolders() {
     if (foldersCache) return foldersCache;
-    try { foldersCache = ((await apiGet("/api/folder/list")) || {}).data || []; } catch (e) { foldersCache = []; }
-    return foldersCache;
+    try {
+      foldersCache = ((await apiGet("/api/folder/list")) || {}).data || [];
+      return foldersCache;
+    } catch (e) { return []; }
   }
   async function getTags() {
     if (tagsCache) return tagsCache;
-    try { tagsCache = ((await apiGet("/api/tag/list")) || {}).data || []; } catch (e) { tagsCache = []; }
-    return tagsCache;
+    try {
+      tagsCache = ((await apiGet("/api/tag/list")) || {}).data || [];
+      return tagsCache;
+    } catch (e) { return []; }
   }
   function flattenFolders(list, depth) {
     const out = [];
@@ -1581,14 +2024,13 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
   }
 
   function openCategoryPanel(targets, article, onConfirm) {
-    const old = document.getElementById("eagle-cat-mask");
-    if (old) old.remove();
+    closeEaglePanels();
 
     const mask = el("div", "eagle-panel-mask");
     mask.id = "eagle-cat-mask";
     const panel = el("div", "eagle-panel");
     const head = el("div", "eagle-panel-head");
-    head.innerHTML = HEAD_ICON + "<span>保存到 Eagle（" + targets.length + " 项）</span>";
+    head.innerHTML = HEAD_ICON + '<span id="eagle-cat-title">保存到 Eagle（' + targets.length + " 项）</span>";
     panel.appendChild(head);
 
     const body = el("div", "eagle-panel-body");
@@ -1596,7 +2038,7 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
 
     const mkField = (labelText, node) => {
       const f = el("div", null, "");
-      f.style.marginBottom = "13px";
+      f.style.marginBottom = "12px";
       const lb = el("div", "eagle-card-title", escapeHtml(labelText));
       lb.style.marginBottom = "6px";
       f.appendChild(lb);
@@ -1609,7 +2051,7 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
     nameInput.style.fontFamily = "inherit";
     nameInput.style.minHeight = "0";
     nameInput.value = targets.length === 1 ? buildName(article, targets[0].url) : "";
-    if (targets.length > 1) nameInput.placeholder = "多项时按文件名格式自动生成";
+    if (targets.length > 1) nameInput.placeholder = "多项时按文件名格式生成";
     card.appendChild(mkField("文件名", nameInput));
 
     const folderSel = document.createElement("select");
@@ -1618,7 +2060,7 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
     folderSel.style.minHeight = "0";
     const opt0 = document.createElement("option");
     opt0.value = "";
-    opt0.textContent = "（不指定 · 存到「全部」）";
+    opt0.textContent = "不指定（存到「全部」）";
     folderSel.appendChild(opt0);
     card.appendChild(mkField("文件夹", folderSel));
 
@@ -1626,23 +2068,34 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
     tagInput.type = "text";
     tagInput.style.fontFamily = "inherit";
     tagInput.style.minHeight = "0";
-    tagInput.placeholder = "输入后按回车添加";
+    tagInput.placeholder = "输入标签后回车";
     card.appendChild(mkField("标签", tagInput));
 
-    const tagSet = new Set(String(getCfg("lastTags") || "").split(",").map((s) => s.trim()).filter(Boolean));
+    const remember = !!getCfg("rememberFolder");
+    const tagSet = new Set(remember ? String(getCfg("lastTags") || "").split(",").map((s) => s.trim()).filter(Boolean) : []);
+    let suggestedTags = [];
     const chipBox = el("div", "eagle-ph");
     card.appendChild(chipBox);
     function renderChips() {
       chipBox.innerHTML = "";
       for (const t of tagSet) {
-        const c = el("span", null, escapeHtml(t) + " ✕");
+        const c = el("button", null, escapeHtml(t) + " ✕");
+        c.type = "button";
         c.title = "点击移除";
         c.addEventListener("click", () => { tagSet.delete(t); renderChips(); });
+        chipBox.appendChild(c);
+      }
+      for (const n of suggestedTags) {
+        if (tagSet.has(n)) continue;
+        const c = el("button", null, "+ " + escapeHtml(n));
+        c.type = "button";
+        c.addEventListener("click", () => { tagSet.add(n); renderChips(); });
         chipBox.appendChild(c);
       }
     }
     renderChips();
     tagInput.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter") {
         e.preventDefault();
         const v = tagInput.value.trim().replace(/,$/, "");
@@ -1654,14 +2107,14 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
     anno.className = "eagle-tpl";
     anno.style.fontFamily = "inherit";
     anno.style.minHeight = "50px";
-    anno.placeholder = "给这条素材写点备注（可选）";
-    card.appendChild(mkField("注释", anno));
+    anno.placeholder = "添加备注（可选）";
+    card.appendChild(mkField("备注", anno));
 
     body.appendChild(card);
     panel.appendChild(body);
 
     const foot = el("div", "eagle-panel-foot");
-    const hint = el("div", "hint", "加载文件夹中…");
+    const hint = el("div", "hint", "加载中…");
     foot.appendChild(hint);
     const right = el("div", null, "");
     right.style.display = "flex";
@@ -1677,6 +2130,8 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
 
     mask.appendChild(panel);
     document.body.appendChild(mask);
+    mask.setAttribute("aria-labelledby", "eagle-cat-title");
+    initDialog(mask, panel, nameInput);
 
     getFolders().then((raw) => {
       const flat = flattenFolders(raw, 0);
@@ -1687,21 +2142,22 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
         folderSel.appendChild(o);
       }
       const last = String(getCfg("lastFolderId") || "");
-      if (last && flat.some((f) => f.id === last)) folderSel.value = last;
-      hint.textContent = flat.length ? flat.length + " 个文件夹" : "没读到文件夹列表";
+      if (remember && last && flat.some((f) => f.id === last)) folderSel.value = last;
+      hint.textContent = flat.length ? flat.length + " 个文件夹" : "未读取到文件夹";
       getTags().then((tags) => {
         const names = (tags || []).map((t) => (t && t.name) || "").filter(Boolean).slice(0, 12);
-        for (const n of names) {
-          if (tagSet.has(n)) continue;
-          const c = el("span", null, "+ " + escapeHtml(n));
-          c.addEventListener("click", () => { tagSet.add(n); renderChips(); });
-          chipBox.appendChild(c);
-        }
+        suggestedTags = names;
+        renderChips();
       });
     });
 
-    function close() { mask.remove(); document.removeEventListener("keydown", onKey, true); }
-    function onKey(e) { if (e.key === "Escape") { e.stopPropagation(); close(); } }
+    function close() {
+      mask.remove();
+      document.removeEventListener("keydown", onKey, true);
+      try { if (mask._prevFocus && mask._prevFocus.isConnected) mask._prevFocus.focus({ preventScroll: true }); } catch (e) {}
+    }
+    mask._eagleClose = close;
+    const onKey = dialogKeyHandler(mask, close);
     document.addEventListener("keydown", onKey, true);
     mask.addEventListener("click", (e) => { if (e.target === mask) close(); });
     cancel.addEventListener("click", close);
@@ -1746,7 +2202,7 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
   }
 
   function boot() {
-    log("脚本已加载 v3.3（提前挂按钮 + 推文链接/注释 + 原生通知 + 收藏状态同步）");
+    log("脚本已加载 v3.4.4");
     injectCSS();
     loadLibraryIndex();
     scanScripts();
@@ -1757,9 +2213,21 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
     // Poll the newest Eagle items so an official drag-and-drop save (which never
     // goes through this script) flips the tweet's button to the saved state.
     setInterval(() => { tickLibraryAndButtons().catch(() => {}); }, 4000);
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible") tickLibraryAndButtons().catch(() => {});
+    let resizeTimer = null;
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        refreshOwnedMetrics();
+        if (eagleTipOwner && eagleTipEl) placeTipBubble(eagleTipOwner, eagleTipEl);
+      }, 150);
     });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        refreshOwnedMetrics();
+        tickLibraryAndButtons().catch(() => {});
+      }
+    });
+    window.addEventListener("scroll", () => hideButtonTip(), true);
     window.addEventListener("focus", () => {
       if (Date.now() - library.lastRefresh > 1200) tickLibraryAndButtons().catch(() => {});
     });
@@ -1770,95 +2238,16 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
   function registerMenu() {
     try {
       if (typeof GM_registerMenuCommand !== "function") return;
-      GM_registerMenuCommand("⚙ Eagle 收藏设置", function () {
+      GM_registerMenuCommand("Eagle 收藏设置", function () {
         const art = document.querySelector("article");
         openSettingsPanel(art);
       });
-      GM_registerMenuCommand("📋 打开分类面板并保存这条推文", function () {
+      GM_registerMenuCommand("保存当前帖子到 Eagle", function () {
         const art = document.querySelector("article");
         if (!art) return;
         const w = ownedWrap(art);
         const btn = w && w.querySelector(".eagle-bar-btn");
         if (btn) btn.click();
-        else toast("没找到推文，请先打开一条带媒体（视频/图片）的推文");
-      });
-      // 排查「看不到小按钮」：把当前页面能识别到的媒体逐条列出来
-      GM_registerMenuCommand("🧪 检测本页能收藏什么（排查用）", function () {
-        try {
-          const arts = Array.from(document.querySelectorAll("article"));
-          const rows = arts.map((a, i) => {
-            const txt = tweetTextOf(a);
-            const vids = Array.from(a.querySelectorAll("video")).map((v) => {
-              const poster = v.getAttribute("poster") || "";
-              const cur = v.currentSrc || v.getAttribute("src") || "";
-              const pid = mediaIdOf(poster);
-              const cid = mediaIdOf(cur);
-              // 关键：把 URL 原文也带上。
-              // 否则「srcKind=真实地址 但 srcId=null」时无从判断是哪种新路径。
-              return {
-                posterKind: /card_img/.test(poster) ? "card_img" : /media/.test(poster) ? "media" : poster ? "其他" : "（无）",
-                posterId: pid,
-                posterUrl: poster.slice(0, 220),
-                srcKind: cur.startsWith("blob:") ? "blob(MSE流)" : cur ? "真实地址" : "（空）",
-                srcId: cid,
-                srcUrl: cur.slice(0, 220),
-                // 地址里出现了哪类关键字，方便一眼看出路径类型
-                srcTags: ["amplify_video", "ext_tw_video", "tweet_video", ".mp4", ".m3u8", "/pl/", "video.twimg.com"]
-                  .filter((k) => cur.includes(k)).join(",") || "（无关键字）",
-                inMap: (pid && mediaIdToUrl.has(pid)) || (cid && mediaIdToUrl.has(cid)) ? "已收录" : "未收录",
-              };
-            });
-            const imgs = Array.from(a.querySelectorAll("img")).filter((im) => {
-              const s = im.getAttribute("src") || "";
-              return /pbs\.twimg\.com/.test(s);
-            }).map((im) => {
-              const s = im.getAttribute("src") || "";
-              return {
-                kind: /card_img/.test(s) ? "card_img" : /media/.test(s) ? "media" : "其他",
-                ok: !!toOriginalImage(s),
-                url: s.slice(0, 110),
-              };
-            });
-            const tg = collectTargets(a);
-            const md = collectMedia(a);
-            return {
-              序号: i,
-              按钮: ownedWrap(a) ? "有" : "无",
-              文字: txt.replace(/\s+/g, " ").slice(0, 40),
-              video数: vids.length,
-              videos: vids,
-              图片数: imgs.length,
-              图片: imgs,
-              将收藏: tg.map((x) => x.type + ":" + String(x.url).slice(0, 90)),
-              待解析视频: md.pending,
-            };
-          }).filter((r) => r.video数 || r.图片数 || r.将收藏.length);
-
-          const summary = {
-            页面: location.href,
-            脚本版本: (window.__eagleMedia && window.__eagleMedia.diag ? window.__eagleMedia.diag().version : "?"),
-            已收录媒体ID: Array.from(mediaIdToUrl.keys()),
-            含媒体的推文数: rows.length,
-            明细: rows,
-          };
-          const txt = JSON.stringify(summary, null, 2);
-          console.log("[Eagle媒体] 检测结果：\n" + txt);
-          try { if (navigator.clipboard) navigator.clipboard.writeText(txt); } catch (e) {}
-          alert("检测结果已复制到剪贴板，也已输出到控制台。\n\n含媒体的推文：" + rows.length + " 条\n已收录媒体 ID：" + Array.from(mediaIdToUrl.keys()).length + " 个");
-        } catch (e) {
-          alert("检测失败：" + e.message);
-        }
-      });
-      GM_registerMenuCommand("🔍 诊断（复制结果发给作者）", function () {
-        try {
-          const d = window.__eagleMedia.diag();
-          const txt = JSON.stringify(d, null, 2);
-          if (navigator.clipboard) navigator.clipboard.writeText(txt);
-          console.log("[Eagle媒体] 诊断结果：\n" + txt);
-          alert("诊断结果已输出到控制台（并尝试复制到剪贴板）：\n\n" + txt);
-        } catch (e) {
-          alert("诊断失败：" + e.message);
-        }
       });
     } catch (e) {}
   }
@@ -1902,6 +2291,7 @@ div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not
     },
     reloadLibrary: () => {
       library.loaded = false;
+      savedIds.clear();
       library.items.clear();
       library.mediaItems.clear();
       library.nameItems.clear();

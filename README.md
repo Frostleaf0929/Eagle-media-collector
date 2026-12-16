@@ -75,10 +75,10 @@ https://greasyfork.org/zh-CN/scripts/596668-save-twitter-x-media-to-eagle
 
 1. 打开一条带视频或图片的推文
 2. **如果是视频，先点一下播放**（这样才拿得到视频文件地址）
-3. 点推文下方操作栏里那个**蓝色 Eagle 图标**
+3. 点推文下方操作栏里那个**Eagle 图标**
 4. 旁边的**齿轮**按钮是设置（媒体类型、文件名格式、分类面板等）
 
-> Tampermonkey 菜单里也有入口：「⚙ Eagle 收藏设置」、「🔍 诊断」。
+> Tampermonkey 菜单里也有入口：「Eagle 收藏设置」、「保存当前帖子到 Eagle」。
 
 ### 需要的前提
 

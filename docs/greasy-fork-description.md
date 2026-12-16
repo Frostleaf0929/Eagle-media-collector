@@ -203,10 +203,10 @@ MAX_LENGTHS = { name: 100, description: 500, additional_info: 50_000 }.freeze
 
 1. 打开一条带视频或图片的推文
 2. **如果是普通视频且按钮是等待态，先点一下播放**（GIF 不需要）
-3. 点推文下方操作栏里那个**蓝色 Eagle 图标**
+3. 点推文下方操作栏里那个**Eagle 图标**
 
    旁边的**齿轮**按钮是设置（媒体类型、文件名格式、分类面板等）。
-   Tampermonkey 菜单里也有入口：「⚙ Eagle 收藏设置」、「🔍 诊断」。
+   Tampermonkey 菜单里也有入口：「Eagle 收藏设置」、「保存当前帖子到 Eagle」。
 
 ## 需要的前提
 
