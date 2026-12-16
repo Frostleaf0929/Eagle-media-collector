@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.6.1
+// @version      3.6.2
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -32,7 +32,7 @@
   /* =========================== 常量与配置 =========================== */
   const EAGLE_API = "http://localhost:41595";
   const TAG = "[Eagle媒体]";
-  const DEBUG = true;
+  const DEBUG = false;
   const VIDEO_EXTS = ["mp4", "webm", "mov", "mkv", "m4v"];
   const IMAGE_EXTS = ["jpg", "jpeg", "png", "gif", "webp", "bmp", "avif"];
   const MAX_NAME_LEN = 126;
@@ -103,6 +103,17 @@
 
   const mediaIdToUrl = new Map();
   const imageUrlSet = new Set();
+  const MAX_VIDEO_CACHE = 1500;
+  const MAX_IMAGE_CACHE = 2500;
+  const MAX_PAYLOAD_CHARS = 8 * 1024 * 1024;
+
+  function isXMediaPayloadUrl(u) {
+    const s = String(u || "");
+    if (!s) return false;
+    const xHost = /^(?:https?:)?\/\/(?:[^/]+\.)?(?:x|twitter)\.com\//i.test(s);
+    const localHost = /^(?:https?:)?\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\//i.test(s);
+    return (xHost || localHost || s.charAt(0) === "/") && /graphql|Tweet|Timeline|Search/i.test(s);
+  }
 
   function mediaIdOf(u) {
     if (!u) return null;
@@ -149,7 +160,9 @@
     const clean = String(url).replace(/\\\//g, "/");
     const prev = mediaIdToUrl.get(mediaId);
     if (!prev || qualityOf(clean) > qualityOf(prev)) {
+      if (prev) mediaIdToUrl.delete(mediaId);
       mediaIdToUrl.set(mediaId, clean);
+      while (mediaIdToUrl.size > MAX_VIDEO_CACHE) mediaIdToUrl.delete(mediaIdToUrl.keys().next().value);
       log("收录视频", mediaId, clean);
       scheduleSync();
     }
@@ -178,8 +191,13 @@
     const orig = toOriginalImage(url);
     if (!orig) return;
     if (!imgKeyOf(orig)) return;
-    if (imageUrlSet.has(orig)) return;
+    if (imageUrlSet.has(orig)) {
+      imageUrlSet.delete(orig);
+      imageUrlSet.add(orig);
+      return;
+    }
     imageUrlSet.add(orig);
+    while (imageUrlSet.size > MAX_IMAGE_CACHE) imageUrlSet.delete(imageUrlSet.values().next().value);
     log("收录图片", orig);
     scheduleSync();
   }
@@ -189,6 +207,7 @@
 
   function harvest(text) {
     if (!text || typeof text !== "string") return;
+    if (text.length > MAX_PAYLOAD_CHARS) return;
     if (text.includes("video.twimg.com")) {
       try {
         let m;
@@ -224,8 +243,10 @@
               try {
                 const u = (res && res.url) || (args[0] && args[0].url) || String(args[0] || "");
                 const ct = res && res.headers && res.headers.get && res.headers.get("content-type");
-                const looksJson = (ct && /json/i.test(ct)) || /graphql|Tweet|Timeline|Search/i.test(u);
-                if (looksJson && res.clone) res.clone().text().then(harvest).catch(() => {});
+                if (!isXMediaPayloadUrl(u) || !/json/i.test(ct || "")) return;
+                const len = parseInt((res.headers && res.headers.get && res.headers.get("content-length")) || "0", 10) || 0;
+                if (len > MAX_PAYLOAD_CHARS) return;
+                if (res.clone) res.clone().text().then(harvest).catch(() => {});
               } catch (e) {}
             }).catch(() => {});
           } catch (e) {}
@@ -246,7 +267,7 @@
             this.addEventListener("load", () => {
               try {
                 const u = this.__eagleUrl || "";
-                if (/graphql|Tweet|Timeline|Search/i.test(u)) harvest(this.responseText);
+                if (isXMediaPayloadUrl(u)) harvest(this.responseText);
               } catch (e) {}
             });
           } catch (e) {}
@@ -267,13 +288,13 @@
         const n = e && e.name;
         if (!n || seenPerf.has(n)) continue;
         if (/\.mp4(\?|$)/i.test(n)) {
-          if (seenPerf.size > 4000) seenPerf.clear();
           seenPerf.add(n);
+          while (seenPerf.size > 4000) seenPerf.delete(seenPerf.values().next().value);
           const id = mediaIdOf(n);
           if (id) offerVideo(id, n);
         } else if (/pbs\.twimg\.com\/(media|card_img|amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(n)) {
-          if (seenPerf.size > 4000) seenPerf.clear();
           seenPerf.add(n);
+          while (seenPerf.size > 4000) seenPerf.delete(seenPerf.values().next().value);
           offerImage(n);
         }
       }
@@ -287,8 +308,8 @@
         if (seenScripts.has(e)) continue;
         const t = e.textContent;
         if (!t || t.length <= 40) continue;
+        seenScripts.add(e);
         if (t.includes("video.twimg.com") || t.includes("pbs.twimg.com/")) {
-          seenScripts.add(e);
           harvest(t);
         }
       }
@@ -470,6 +491,13 @@
   /* 把某个 <video> 解析成可下载的 mp4 地址；解析不到返回 null（按钮仍会提前出现）。 */
   function videoUrlOf(v) {
     if (!v) return null;
+    const cachedVideo = (id) => {
+      if (!mediaIdToUrl.has(id)) return null;
+      const u = mediaIdToUrl.get(id);
+      mediaIdToUrl.delete(id);
+      mediaIdToUrl.set(id, u);
+      return u;
+    };
     try {
       const cands = [v.getAttribute("src"), v.currentSrc];
       for (const s of v.querySelectorAll("source[src]")) cands.push(s.getAttribute("src"));
@@ -479,12 +507,12 @@
         if (!isPlainMp4(u)) continue;
         const id = mediaIdOf(u);
         if (id) offerVideo(id, u);
-        if (id && mediaIdToUrl.has(id)) return mediaIdToUrl.get(id);
+        if (id && mediaIdToUrl.has(id)) return cachedVideo(id);
         return u;
       }
       const poster = v.getAttribute("poster") || "";
       const pid = mediaIdOf(poster);
-      if (pid && mediaIdToUrl.has(pid)) return mediaIdToUrl.get(pid);
+      if (pid && mediaIdToUrl.has(pid)) return cachedVideo(pid);
       const direct = directGifUrlFromPoster(poster);
       if (direct && pid) {
         offerVideo(pid, direct);
@@ -2322,43 +2350,67 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   let scanTimer = null;
   let scanObserver = null;
+  let scanFirstDue = 0;
+  let scanFallbackTimer = null;
+  let tickTimer = null;
+  let scanCount = 0;
+  let lastScanMs = 0;
 
   function runMediaScan() {
     if (document.hidden) return;
+    const started = performance.now();
     scanPerformance();
     scanScripts();
     scanDomImages();
     injectAll();
+    scanCount++;
+    lastScanMs = Math.round((performance.now() - started) * 100) / 100;
   }
 
   function scheduleMediaScan(delay) {
-    if (document.hidden || scanTimer) return;
+    if (document.hidden) return;
+    const ms = delay == null ? 220 : delay;
+    const now = Date.now();
+    if (!scanFirstDue || scanFirstDue <= now) scanFirstDue = now + 1000;
+    clearTimeout(scanTimer);
     scanTimer = setTimeout(() => {
       scanTimer = null;
-      runMediaScan();
-    }, delay == null ? 180 : delay);
+      scanFirstDue = 0;
+      if (!document.hidden) runMediaScan();
+    }, Math.max(0, Math.min(ms, scanFirstDue - now)));
+  }
+
+  function startRuntimeLoops() {
+    if (document.hidden) return;
+    if (!scanObserver) {
+      try {
+        // Trailing debounce with a 1s max wait: bursts are coalesced instead of
+        // running one full scan per fixed interval.
+        scanObserver = new MutationObserver(() => scheduleMediaScan(220));
+        scanObserver.observe(document.documentElement, { childList: true, subtree: true });
+      } catch (e) { scanObserver = null; }
+    }
+    if (scanFallbackTimer == null) scanFallbackTimer = setInterval(runMediaScan, 12000);
+    if (tickTimer == null) tickTimer = setInterval(() => {
+      if (!document.hidden && document.querySelector(".eagle-bar-wrap")) tickLibraryAndButtons().catch(() => {});
+    }, 4000);
+  }
+
+  function stopRuntimeLoops() {
+    clearTimeout(scanTimer);
+    scanTimer = null;
+    scanFirstDue = 0;
+    if (scanFallbackTimer != null) { clearInterval(scanFallbackTimer); scanFallbackTimer = null; }
+    if (tickTimer != null) { clearInterval(tickTimer); tickTimer = null; }
+    if (scanObserver) { try { scanObserver.disconnect(); } catch (e) {} scanObserver = null; }
   }
 
   function boot() {
-    log("脚本已加载 v3.6.1");
+    log("脚本已加载 v3.6.2");
     injectCSS();
     loadLibraryIndex();
     runMediaScan();
-    // X mutates the timeline continuously. Coalesce mutations into at most one
-    // scan per 180ms; keep a low-frequency fallback for late resource entries.
-    try {
-      scanObserver = new MutationObserver(() => scheduleMediaScan(180));
-      scanObserver.observe(document.documentElement, { childList: true, subtree: true });
-    } catch (e) {}
-    setInterval(() => {
-      runMediaScan();
-    }, 12000);
-    // Poll the newest Eagle items so an official drag-and-drop save (which never
-    // goes through this script) flips the tweet's button to the saved state.
-    setInterval(() => {
-      if (document.hidden || !document.querySelector(".eagle-bar-wrap")) return;
-      tickLibraryAndButtons().catch(() => {});
-    }, 4000);
+    startRuntimeLoops();
     let resizeTimer = null;
     window.addEventListener("resize", () => {
       clearTimeout(resizeTimer);
@@ -2369,10 +2421,11 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
+        startRuntimeLoops();
         runMediaScan();
         refreshOwnedMetrics();
         tickLibraryAndButtons().catch(() => {});
-      }
+      } else stopRuntimeLoops();
     });
     window.addEventListener("scroll", () => hideButtonTip(), true);
     window.addEventListener("focus", () => {
@@ -2405,6 +2458,11 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   window.__eagleMedia = {
     videos: () => Array.from(mediaIdToUrl.entries()),
     images: () => Array.from(imageUrlSet),
+    perfStats: () => ({
+      scans: scanCount, lastScanMs: lastScanMs,
+      videoCache: mediaIdToUrl.size, imageCache: imageUrlSet.size, perfCache: seenPerf.size,
+      observerActive: !!scanObserver,
+    }),
     targets: (a) => collectTargets(a || document.querySelector("article")),
     media: (a) => collectMedia(a || document.querySelector("article")),
     statusInfo: (a) => getStatusInfo(a || document.querySelector("article")),
