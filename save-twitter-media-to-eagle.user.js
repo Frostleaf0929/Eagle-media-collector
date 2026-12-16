@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.6.3
+// @version      3.6.4
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -831,6 +831,7 @@
     nextPage: 0,
     hasMore: false,
     loadingMore: null,
+    hydrateTimer: null,
   };
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -908,30 +909,64 @@
       } finally {
         library.loading = null;
         syncAllButtons();
-        if (library.hasMore) setTimeout(() => { loadNextLibraryPage().catch(() => {}); }, 50);
+        if (library.hasMore) scheduleLibraryHydration(50);
       }
     })();
     return library.loading;
   }
 
-  async function loadNextLibraryPage() {
-    if (document.hidden || !library.loaded || !library.hasMore || library.loading || library.loadingMore || library.refreshing) return;
+  async function loadNextLibraryPage(force) {
+    if (document.hidden || !library.loaded || !library.hasMore ||
+        library.loading || library.loadingMore || library.refreshing ||
+        (!force && library.nextPage >= MAX_AUTO_LIBRARY_PAGES)) return;
     library.loadingMore = (async () => {
       try {
         const arr = await fetchLibraryPage(library.nextPage, 1000);
         for (const it of arr) { try { indexItem(it); } catch (e) {} }
         library.nextPage++;
         if (arr.length < 1000) library.hasMore = false;
-        if (arr.length) syncAllButtons();
+        if (arr.length) scheduleButtonSync();
       } catch (e) {} finally { library.loadingMore = null; }
     })();
     await library.loadingMore;
-    if (library.hasMore && !document.hidden) {
-      const schedule = (typeof requestIdleCallback === "function")
-        ? (cb) => requestIdleCallback(cb, { timeout: 1500 })
-        : (cb) => setTimeout(cb, 120);
-      schedule(() => { loadNextLibraryPage().catch(() => {}); });
+    scheduleLibraryHydration(120);
+  }
+
+  const MAX_AUTO_LIBRARY_PAGES = 4;
+  let librarySyncTimer = null;
+
+  function scheduleButtonSync() {
+    if (librarySyncTimer != null) return;
+    librarySyncTimer = setTimeout(() => { librarySyncTimer = null; syncAllButtons(); }, 250);
+  }
+
+  function scheduleLibraryHydration(delay) {
+    if (document.hidden || library.hydrateTimer != null || !library.loaded || !library.hasMore ||
+        library.nextPage >= MAX_AUTO_LIBRARY_PAGES) return;
+    const wait = delay == null ? 120 : delay;
+    const schedule = (typeof requestIdleCallback === "function")
+      ? (cb) => requestIdleCallback(cb, { timeout: 1500 })
+      : (cb) => setTimeout(cb, wait);
+    library.hydrateTimer = schedule(() => {
+      library.hydrateTimer = null;
+      loadNextLibraryPage().catch(() => {});
+    });
+    // requestIdleCallback returns a number, not a timer handle; the guard above
+    // treats any non-null value as pending and the callback clears it.
+  }
+
+  // Explicit, bounded history lookup only when the user actually tries to save
+  // an old item. Background hydration stops after MAX_AUTO_LIBRARY_PAGES.
+  async function hydrateForSaved(article, media) {
+    if (!library.loaded || !library.hasMore || !media.targets.length) return false;
+    for (let guard = 0; guard < 30 && library.hasMore; guard++) {
+      if (document.hidden) break;
+      while (library.loadingMore || library.refreshing) await sleep(30);
+      if (!library.hasMore) break;
+      await loadNextLibraryPage({ force: true });
+      if (isArticleSaved(article, media)) return true;
     }
+    return isArticleSaved(article, media);
   }
 
   // Cheap incremental refresh: only the newest items, used on a timer / focus
@@ -1732,6 +1767,17 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       setTimeout(() => { btn.classList.remove("eagle-fail"); syncButton(btn, article); }, 2500);
       return;
     }
+    if (library.hasMore && !isArticleSaved(article, media)) {
+      btn.classList.add("eagle-busy");
+      flashButtonTip(btn, "核对历史收藏…", 1500);
+      let known = false;
+      try { known = await hydrateForSaved(article, media); } finally { btn.classList.remove("eagle-busy"); }
+      if (known) {
+        syncButton(btn, article);
+        flashButtonTip(btn, "已保存到 Eagle", 1800);
+        return;
+      }
+    }
     if (getCfg("askCategory")) {
       openCategoryPanel(targets, article, async (extra) => { await doSaveAll(btn, targets, article, extra); });
     } else {
@@ -2379,7 +2425,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   let scanFallbackTimer = null;
   let tickTimer = null;
   let barResizeObserver = null;
-  let observedBarParents = new WeakSet();
+  const observedBarParents = new Set();
   let scanCount = 0;
   let incrementalScans = 0;
   let lastScanMs = 0;
@@ -2392,7 +2438,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function queueArticleNode(node) {
-    if (!node || node.nodeType !== 1) return;
+    if (!node || node.nodeType !== 1) return false;
+    let queued = false;
     const candidates = [];
     try {
       if (node.matches('article,[role="article"]')) candidates.push(node);
@@ -2402,9 +2449,14 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       for (const el of candidates) {
         const root = postRoot(el);
         if (!root) continue;
-        queueArticle(root.tagName === "ARTICLE" ? root : (root.querySelector("article") || root));
+        const art = root.tagName === "ARTICLE" ? root : (root.querySelector("article") || root);
+        if (art && !pendingArticles.has(art) && pendingArticles.size < MAX_PENDING_ARTICLES) {
+          pendingArticles.add(art);
+          queued = true;
+        }
       }
     } catch (e) {}
+    return queued;
   }
 
   function processPendingArticles() {
@@ -2415,8 +2467,14 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       batch.push(art);
       if (batch.length >= 50) break;
     }
-    for (const art of batch) injectOneArticle(art);
+    for (const art of batch) {
+      if (!art || !art.isConnected) continue;
+      const wrap = ownedWrap(art);
+      if (wrap) syncButton(wrap.querySelector(".eagle-bar-btn"), art);
+      else injectOneArticle(art);
+    }
     incrementalScans++;
+    pruneBarObservers();
     if (pendingArticles.size) scheduleMediaScan(0);
   }
 
@@ -2428,6 +2486,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     scanDomImages();
     injectAll();
     pendingArticles.clear();
+    pruneBarObservers();
     scanCount++;
     lastScanMs = Math.round((performance.now() - started) * 100) / 100;
   }
@@ -2452,11 +2511,15 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         // Trailing debounce with a 1s max wait: bursts are coalesced instead of
         // running one full scan per fixed interval.
         scanObserver = new MutationObserver((records) => {
+          let queued = false;
+          let removed = false;
           for (const rec of records) {
-            if (rec.type === "attributes") { queueArticleNode(rec.target); continue; }
-            for (const node of rec.addedNodes) queueArticleNode(node);
+            if (rec.type === "attributes") { if (queueArticleNode(rec.target)) queued = true; continue; }
+            for (const node of rec.addedNodes) if (queueArticleNode(node)) queued = true;
+            if (rec.removedNodes.length) removed = true;
           }
-          scheduleMediaScan(220);
+          if (removed) pruneBarObservers();
+          if (queued) scheduleMediaScan(220);
         });
         scanObserver.observe(document.documentElement, {
           childList: true, subtree: true, attributes: true, attributeFilter: ["src"],
@@ -2473,11 +2536,12 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
             } catch (e) {}
           }
         });
-        observedBarParents = new WeakSet();
+        observedBarParents.clear();
         for (const wrap of document.querySelectorAll(".eagle-bar-wrap")) observeBarParent(wrap.parentElement);
       } catch (e) { barResizeObserver = null; }
     }
     if (scanFallbackTimer == null) scanFallbackTimer = setInterval(runMediaScan, 12000);
+    scheduleLibraryHydration(80);
     if (tickTimer == null) tickTimer = setInterval(() => {
       if (!document.hidden && document.querySelector(".eagle-bar-wrap")) tickLibraryAndButtons().catch(() => {});
     }, 4000);
@@ -2489,8 +2553,13 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     scanFirstDue = 0;
     if (scanFallbackTimer != null) { clearInterval(scanFallbackTimer); scanFallbackTimer = null; }
     if (tickTimer != null) { clearInterval(tickTimer); tickTimer = null; }
+    if (library.hydrateTimer != null) {
+      try { if (typeof cancelIdleCallback === "function") cancelIdleCallback(library.hydrateTimer); } catch (e) {}
+      clearTimeout(library.hydrateTimer);
+      library.hydrateTimer = null;
+    }
     if (barResizeObserver) { try { barResizeObserver.disconnect(); } catch (e) {} barResizeObserver = null; }
-    observedBarParents = new WeakSet();
+    observedBarParents.clear();
     if (scanObserver) { try { scanObserver.disconnect(); } catch (e) {} scanObserver = null; }
   }
 
@@ -2502,8 +2571,17 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     } catch (e) {}
   }
 
+  function pruneBarObservers() {
+    if (!barResizeObserver) return;
+    for (const parent of Array.from(observedBarParents)) {
+      if (parent.isConnected && parent.querySelector(".eagle-bar-wrap")) continue;
+      try { barResizeObserver.unobserve(parent); } catch (e) {}
+      observedBarParents.delete(parent);
+    }
+  }
+
   function boot() {
-    log("脚本已加载 v3.6.3");
+    log("脚本已加载 v3.6.4");
     injectCSS();
     loadLibraryIndex();
     runMediaScan();
@@ -2559,6 +2637,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       scans: scanCount, incrementalScans: incrementalScans, lastScanMs: lastScanMs, pendingArticles: pendingArticles.size,
       videoCache: mediaIdToUrl.size, imageCache: imageUrlSet.size, perfCache: seenPerf.size,
       observerActive: !!scanObserver,
+      libraryPages: library.nextPage, libraryLoaded: library.loaded, libraryHasMore: library.hasMore,
+      libraryAutoPageCap: MAX_AUTO_LIBRARY_PAGES, activeBarObservers: observedBarParents.size,
     }),
     targets: (a) => collectTargets(a || document.querySelector("article")),
     media: (a) => collectMedia(a || document.querySelector("article")),
