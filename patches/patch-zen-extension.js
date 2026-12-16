@@ -18,7 +18,8 @@ const WS = __dirname;
 // 输入：从 Zen 安装目录解出来的 Eagle for Firefox 扩展（获取方法见 README）
 // 把 %APPDATA%\zen\Profiles\<配置>\extensions\{228a49ed-...}.xpi 解压到 zen-eagle-ext
 const ZEN = path.join(WS, "zen-eagle-ext");
-const OUT = path.join(WS, "zen-eagle-original-drag");       // 输出：打好补丁的 Firefox 版
+const FINAL_OUT = path.join(WS, "zen-eagle-original-drag");       // 输出：打好补丁的 Firefox 版
+const OUT = FINAL_OUT + "-staging";                              // 先写 staging，校验后才替换正式输出
 
 function rmrf(p) { if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true }); }
 function copyDir(src, dst) {
@@ -226,5 +227,19 @@ for (const loc of ["en", "ja", "zh_CN", "zh_TW"]) {
 console.log("\n================ 补丁报告 ================");
 report.forEach((r) => console.log("  " + r));
 const bad = report.filter((r) => r.startsWith("!!")).length;
-console.log(bad === 0 ? "\n全部成功" : `\n有 ${bad} 处失败`);
-process.exit(bad === 0 ? 0 : 1);
+if (bad !== 0) {
+  console.log(`\n有 ${bad} 处失败；保留 staging 供排查，现有输出目录未改动：${OUT}`);
+  process.exit(1);
+}
+const backup = FINAL_OUT + "-previous";
+rmrf(backup);
+if (fs.existsSync(FINAL_OUT)) fs.renameSync(FINAL_OUT, backup);
+try {
+  fs.renameSync(OUT, FINAL_OUT);
+} catch (e) {
+  if (fs.existsSync(backup) && !fs.existsSync(FINAL_OUT)) fs.renameSync(backup, FINAL_OUT);
+  throw e;
+}
+rmrf(backup);
+console.log("\n全部成功（staging 校验通过后已原子替换）");
+process.exit(0);

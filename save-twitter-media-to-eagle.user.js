@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.6.2
+// @version      3.6.3
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -828,6 +828,9 @@
     mediaItems: new Map(),   // media key -> item (only if Eagle kept a media URL)
     nameItems: new Map(),    // normalized name (without leading @) -> item
     status: new Map(),       // tweet status id -> Map<item key, item>
+    nextPage: 0,
+    hasMore: false,
+    loadingMore: null,
   };
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -891,11 +894,12 @@
     library.loading = (async () => {
       try {
         const limit = 1000;
-        for (let page = 0, guard = 0; guard < 30; guard++, page++) {
-          const arr = await fetchLibraryPage(page, limit);
-          for (const it of arr) { try { indexItem(it); } catch (e) {} }
-          if (arr.length < limit) break;
-        }
+        // Only the newest page is required for first paint. Older pages are
+        // hydrated one at a time on idle callbacks to avoid a startup stall.
+        const arr = await fetchLibraryPage(0, limit);
+        for (const it of arr) { try { indexItem(it); } catch (e) {} }
+        library.nextPage = 1;
+        library.hasMore = arr.length === limit;
         library.loaded = true;
         library.lastRefresh = Date.now();
         log("库索引完成，条目", library.items.size, "推文", library.status.size);
@@ -904,9 +908,30 @@
       } finally {
         library.loading = null;
         syncAllButtons();
+        if (library.hasMore) setTimeout(() => { loadNextLibraryPage().catch(() => {}); }, 50);
       }
     })();
     return library.loading;
+  }
+
+  async function loadNextLibraryPage() {
+    if (document.hidden || !library.loaded || !library.hasMore || library.loading || library.loadingMore || library.refreshing) return;
+    library.loadingMore = (async () => {
+      try {
+        const arr = await fetchLibraryPage(library.nextPage, 1000);
+        for (const it of arr) { try { indexItem(it); } catch (e) {} }
+        library.nextPage++;
+        if (arr.length < 1000) library.hasMore = false;
+        if (arr.length) syncAllButtons();
+      } catch (e) {} finally { library.loadingMore = null; }
+    })();
+    await library.loadingMore;
+    if (library.hasMore && !document.hidden) {
+      const schedule = (typeof requestIdleCallback === "function")
+        ? (cb) => requestIdleCallback(cb, { timeout: 1500 })
+        : (cb) => setTimeout(cb, 120);
+      schedule(() => { loadNextLibraryPage().catch(() => {}); });
+    }
   }
 
   // Cheap incremental refresh: only the newest items, used on a timer / focus
@@ -1516,71 +1541,85 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   // Optical spacing: X's own icons have different transparent margins inside
   // their 24x24 viewBoxes, so equal DOM boxes do not mean equal visible gaps.
-  // Calibrate from a clean baseline each time, then size the wrapper to the
-  // actual occupied child width and re-measure after each layout mutation.
-  function alignButtonSpacing(wrap, shareRef, point, m) {
+  // One read/calculate/write batch; a single rAF verification handles parent
+  // flex redistribution without a synchronous layout-thrashing loop.
+  function nudgeSpacing(wrap, shareRef, point, m) {
     try {
       const buttons = wrap.querySelectorAll(".eagle-bar-btn");
       const first = buttons[0], second = buttons[1];
       if (!first || !second) return;
-      wrap.style.removeProperty("margin-left");
-      second.style.removeProperty("margin-left");
-      wrap.style.removeProperty("width");
-      wrap.style.removeProperty("--eagle-run-width");
-      const clampDelta = (d) => Math.max(-24, Math.min(24, d));
-      for (let iter = 0; iter < 8; iter++) {
-        const sr = glyphClientRect(shareRef, false);
-        const fr = glyphClientRect(first, false);
-        const s2 = glyphClientRect(second, false);
-        if (!sr || !fr || !s2 || !(sr.width > 0 && fr.width > 0 && s2.width > 0)) break;
-        const ng = findNativeVisualGap(shareRef, point) || m.nativeGap;
-        let err1, err2;
-        if (ng > 0) {
-          err1 = ng - (fr.left - sr.right);
-          err2 = ng - (s2.left - fr.right);
-        } else {
-          const shareC = sr.left + sr.width / 2, eC = fr.left + fr.width / 2, sC = s2.left + s2.width / 2;
-          err1 = m.pitch - (eC - shareC);
-          err2 = m.pitch - (sC - eC);
-        }
-        const curWrapM = parseFloat(wrap.style.marginLeft) || 0;
-        const curSecondM = parseFloat(getComputedStyle(second).marginLeft) || 0;
-        if (Math.abs(err1) > 0.005) wrap.style.marginLeft = (curWrapM + clampDelta(err1)) + "px";
-        if (Math.abs(err2) > 0.005) second.style.marginLeft = (curSecondM + clampDelta(err2)) + "px";
-        const wr = wrap.getBoundingClientRect();
-        const r1 = first.getBoundingClientRect();
-        const r2 = second.getBoundingClientRect();
-        const occupied = Math.max(r1.right, r2.right) - Math.min(wr.left, r1.left);
-        if (occupied > 0) {
-          wrap.style.width = occupied + "px";
-          wrap.style.setProperty("--eagle-run-width", occupied + "px");
-        }
-        // Re-measure after the width/margin mutation; parent flex distribution
-        // (space-between, gap) may have moved the native Share as well.
-        const srN = glyphClientRect(shareRef, false);
-        const frN = glyphClientRect(first, false);
-        const sN = glyphClientRect(second, false);
-        if (!srN || !frN || !sN) break;
-        const ngN = findNativeVisualGap(shareRef, point) || ng;
-        const e1 = ngN > 0
-          ? ngN - (frN.left - srN.right)
-          : m.pitch - ((frN.left + frN.width / 2) - (srN.left + srN.width / 2));
-        const e2 = ngN > 0
-          ? ngN - (sN.left - frN.right)
-          : m.pitch - ((sN.left + sN.width / 2) - (frN.left + frN.width / 2));
-        if (Math.max(Math.abs(e1), Math.abs(e2)) < 0.05) break;
+      // Read phase: no DOM writes until every geometry value is captured.
+      const sr = glyphClientRect(shareRef, false);
+      const fr = glyphClientRect(first, false);
+      const s2 = glyphClientRect(second, false);
+      if (!sr || !fr || !s2 || !(sr.width > 0 && fr.width > 0 && s2.width > 0)) return;
+      const ng = findNativeVisualGap(shareRef, point) || m.nativeGap;
+      let err1, err2;
+      if (ng > 0) {
+        err1 = ng - (fr.left - sr.right);
+        err2 = ng - (s2.left - fr.right);
+      } else {
+        const shareC = sr.left + sr.width / 2, eC = fr.left + fr.width / 2, sC = s2.left + s2.width / 2;
+        err1 = m.pitch - (eC - shareC);
+        err2 = m.pitch - (sC - eC);
       }
       const wr = wrap.getBoundingClientRect();
       const r1 = first.getBoundingClientRect();
       const r2 = second.getBoundingClientRect();
-      const occupied = Math.max(r1.right, r2.right) - Math.min(wr.left, r1.left);
+      const curWrapM = parseFloat(wrap.style.marginLeft) || 0;
+      const curSecondM = parseFloat(getComputedStyle(second).marginLeft) || 0;
+      const clampDelta = (d) => Math.max(-24, Math.min(24, d));
+      const apply1 = Math.abs(err1) > 0.005 ? clampDelta(err1) : 0;
+      const apply2 = Math.abs(err2) > 0.005 ? clampDelta(err2) : 0;
+      // Write phase: one margin batch plus the matching wrapper width.
+      if (apply1) wrap.style.marginLeft = (curWrapM + apply1) + "px";
+      if (apply2) second.style.marginLeft = (curSecondM + apply2) + "px";
+      const occupied = Math.max(r1.right, r2.right) - Math.min(wr.left, r1.left) + apply2;
       if (occupied > 0) {
         wrap.style.width = occupied + "px";
         wrap.style.setProperty("--eagle-run-width", occupied + "px");
       }
-    } catch (e) {
-      // keep native layout if geometry is temporarily unavailable
+    } catch (e) {}
+  }
+
+  function alignButtonSpacing(wrap, shareRef, point, m) {
+    if (!wrap || !shareRef) return;
+    wrap.style.removeProperty("margin-left");
+    const second = wrap.querySelectorAll(".eagle-bar-btn")[1];
+    if (second) second.style.removeProperty("margin-left");
+    wrap.style.removeProperty("width");
+    wrap.style.removeProperty("--eagle-run-width");
+    nudgeSpacing(wrap, shareRef, point, m);
+    if (typeof requestAnimationFrame !== "function") return;
+    const seq = (wrap._eagleVerifySeq || 0) + 1;
+    wrap._eagleVerifySeq = seq;
+    requestAnimationFrame(() => {
+      if (!wrap.isConnected || wrap._eagleVerifySeq !== seq || document.hidden) return;
+      nudgeSpacing(wrap, shareRef, point, m);
+    });
+  }
+
+  function refreshOneWrap(wrap) {
+    if (!wrap || !wrap.isConnected) return;
+    const owner = wrap._eagleArticle;
+    let shareRef = wrap._eagleShare;
+    let anchor = wrap._eagleAnchor;
+    if (!shareRef || !shareRef.isConnected || !anchor || !anchor.isConnected) {
+      const bar = findActionBar(owner);
+      shareRef = bar ? findShareControl(bar) : null;
+      const point = shareRef ? findButtonInsertPoint(bar, shareRef) : null;
+      anchor = point && point.anchor;
+      if (!shareRef || !anchor) return;
+      wrap._eagleShare = shareRef;
+      wrap._eagleAnchor = anchor;
     }
+    const parent = anchor.parentElement;
+    if (!parent) return;
+    const point = { anchor: anchor, parent: parent };
+    const m = readNativeButtonMetrics(shareRef, point);
+    if (!(m.slotW > 0 && m.slotH > 0 && m.ring > 0 && m.icon > 0)) return;
+    applyButtonMetrics(wrap, m);
+    alignButtonSpacing(wrap, shareRef, point, m);
   }
 
   function refreshOwnedMetrics() {
@@ -1588,25 +1627,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     try { articles = Array.from(document.querySelectorAll("article")); } catch (e) { return; }
     for (const art of articles) {
       const wrap = ownedWrap(art);
-      if (!wrap) continue;
-      let shareRef = wrap._eagleShare;
-      let anchor = wrap._eagleAnchor;
-      if (!shareRef || !shareRef.isConnected || !anchor || !anchor.isConnected) {
-        const bar = findActionBar(art);
-        shareRef = bar ? findShareControl(bar) : null;
-        const point = shareRef ? findButtonInsertPoint(bar, shareRef) : null;
-        anchor = point && point.anchor;
-        if (!shareRef || !anchor) continue;
-        wrap._eagleShare = shareRef;
-        wrap._eagleAnchor = anchor;
-      }
-      const parent = anchor.parentElement;
-      if (!parent) continue;
-      const point = { anchor: anchor, parent: parent };
-      const m = readNativeButtonMetrics(shareRef, point);
-      if (!(m.slotW > 0 && m.slotH > 0 && m.ring > 0 && m.icon > 0)) continue;
-      applyButtonMetrics(wrap, m);
-      alignButtonSpacing(wrap, shareRef, point, m);
+      if (wrap) refreshOneWrap(wrap);
     }
   }
 
@@ -1652,35 +1673,38 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     }
   }
 
+  function injectOneArticle(art) {
+    if (!art || !art.isConnected || ownedWrap(art)) return;
+    // Show the button as soon as the tweet HAS media (even if the video's mp4
+    // address has not arrived yet); it renders as a waiting state and turns
+    // usable automatically once harvest() finds the address.
+    let media = null;
+    try { media = collectMedia(art); } catch (e) {}
+    if (!media || !media.hasMedia) return;
+    const bar = findActionBar(art);
+    if (!bar) return;
+    const wrap = makeBarButton(art);
+    wrap._eagleArticle = art;
+    const shareRef = findShareControl(bar);
+    const point = shareRef ? findButtonInsertPoint(bar, shareRef) : null;
+    if (shareRef && point && point.parent) {
+      const m = readNativeButtonMetrics(shareRef, point);
+      if (!(m.slotW > 0 && m.slotH > 0 && m.ring > 0 && m.icon > 0)) return;
+      applyButtonMetrics(wrap, m);
+      try { point.parent.insertBefore(wrap, point.anchor.nextSibling); } catch (e) { return; }
+      wrap._eagleShare = shareRef;
+      wrap._eagleAnchor = point.anchor;
+      observeBarParent(point.parent);
+      alignButtonSpacing(wrap, shareRef, point, m);
+    } else {
+      try { bar.appendChild(wrap); } catch (e) { return; }
+    }
+    syncButton(wrap.querySelector(".eagle-bar-btn"), art);
+  }
+
   function injectAll() {
     injectCSS();
-    const articles = collectPostArticles();
-    for (const art of articles) {
-      if (ownedWrap(art)) continue;
-      // Show the button as soon as the tweet HAS media (even if the video's mp4
-      // address has not arrived yet); it renders as a waiting state and turns
-      // usable automatically once harvest() finds the address.
-      let media = null;
-      try { media = collectMedia(art); } catch (e) {}
-      if (!media || !media.hasMedia) continue;
-      const bar = findActionBar(art);
-      if (!bar) continue;
-      const wrap = makeBarButton(art);
-      const shareRef = findShareControl(bar);
-      const point = shareRef ? findButtonInsertPoint(bar, shareRef) : null;
-      if (shareRef && point && point.parent) {
-        const m = readNativeButtonMetrics(shareRef, point);
-        if (!(m.slotW > 0 && m.slotH > 0 && m.ring > 0 && m.icon > 0)) continue;
-        applyButtonMetrics(wrap, m);
-        try { point.parent.insertBefore(wrap, point.anchor.nextSibling); } catch (e) { continue; }
-        wrap._eagleShare = shareRef;
-        wrap._eagleAnchor = point.anchor;
-        alignButtonSpacing(wrap, shareRef, point, m);
-      } else {
-        try { bar.appendChild(wrap); } catch (e) { continue; }
-      }
-      syncButton(wrap.querySelector(".eagle-bar-btn"), art);
-    }
+    for (const art of collectPostArticles()) injectOneArticle(art);
   }
 
   /* =========================== 八、点击行为 =========================== */
@@ -2059,6 +2083,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     card3.appendChild(rowSwitch("保存前选择文件夹", "点击后先选文件夹、标签和备注。", getCfg("askCategory"), (v) => setCfg("askCategory", v)));
     card3.appendChild(rowSwitch("引用帖可单独保存", "开启后，引用帖有自己的操作栏时可单独显示保存按钮；主帖不会携带引用媒体。", getCfg("catchQuoteImage"), (v) => {
       setCfg("catchQuoteImage", v);
+      for (const a of collectPostArticles()) queueArticle(a);
       scheduleSync();
       updatePreview();
     }));
@@ -2332,7 +2357,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (syncTimer) return;
     syncTimer = setTimeout(() => {
       syncTimer = null;
-      injectAll();
+      processPendingArticles();
       syncAllButtons();
     }, 350);
   }
@@ -2353,8 +2378,47 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   let scanFirstDue = 0;
   let scanFallbackTimer = null;
   let tickTimer = null;
+  let barResizeObserver = null;
+  let observedBarParents = new WeakSet();
   let scanCount = 0;
+  let incrementalScans = 0;
   let lastScanMs = 0;
+  const pendingArticles = new Set();
+  const MAX_PENDING_ARTICLES = 400;
+
+  function queueArticle(art) {
+    if (!art || pendingArticles.has(art)) return;
+    if (pendingArticles.size < MAX_PENDING_ARTICLES) pendingArticles.add(art);
+  }
+
+  function queueArticleNode(node) {
+    if (!node || node.nodeType !== 1) return;
+    const candidates = [];
+    try {
+      if (node.matches('article,[role="article"]')) candidates.push(node);
+      const anc = node.closest && node.closest('article,[role="article"]');
+      if (anc) candidates.push(anc);
+      for (const el of node.querySelectorAll('article,[role="article"]')) candidates.push(el);
+      for (const el of candidates) {
+        const root = postRoot(el);
+        if (!root) continue;
+        queueArticle(root.tagName === "ARTICLE" ? root : (root.querySelector("article") || root));
+      }
+    } catch (e) {}
+  }
+
+  function processPendingArticles() {
+    if (document.hidden) return;
+    const batch = [];
+    for (const art of pendingArticles) {
+      pendingArticles.delete(art);
+      batch.push(art);
+      if (batch.length >= 50) break;
+    }
+    for (const art of batch) injectOneArticle(art);
+    incrementalScans++;
+    if (pendingArticles.size) scheduleMediaScan(0);
+  }
 
   function runMediaScan() {
     if (document.hidden) return;
@@ -2363,6 +2427,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     scanScripts();
     scanDomImages();
     injectAll();
+    pendingArticles.clear();
     scanCount++;
     lastScanMs = Math.round((performance.now() - started) * 100) / 100;
   }
@@ -2376,7 +2441,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     scanTimer = setTimeout(() => {
       scanTimer = null;
       scanFirstDue = 0;
-      if (!document.hidden) runMediaScan();
+      if (!document.hidden) processPendingArticles();
     }, Math.max(0, Math.min(ms, scanFirstDue - now)));
   }
 
@@ -2386,9 +2451,31 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       try {
         // Trailing debounce with a 1s max wait: bursts are coalesced instead of
         // running one full scan per fixed interval.
-        scanObserver = new MutationObserver(() => scheduleMediaScan(220));
-        scanObserver.observe(document.documentElement, { childList: true, subtree: true });
+        scanObserver = new MutationObserver((records) => {
+          for (const rec of records) {
+            if (rec.type === "attributes") { queueArticleNode(rec.target); continue; }
+            for (const node of rec.addedNodes) queueArticleNode(node);
+          }
+          scheduleMediaScan(220);
+        });
+        scanObserver.observe(document.documentElement, {
+          childList: true, subtree: true, attributes: true, attributeFilter: ["src"],
+        });
       } catch (e) { scanObserver = null; }
+    }
+    if (!barResizeObserver && typeof ResizeObserver === "function") {
+      try {
+        barResizeObserver = new ResizeObserver((entries) => {
+          if (document.hidden) return;
+          for (const entry of entries) {
+            try {
+              for (const wrap of entry.target.querySelectorAll(".eagle-bar-wrap")) refreshOneWrap(wrap);
+            } catch (e) {}
+          }
+        });
+        observedBarParents = new WeakSet();
+        for (const wrap of document.querySelectorAll(".eagle-bar-wrap")) observeBarParent(wrap.parentElement);
+      } catch (e) { barResizeObserver = null; }
     }
     if (scanFallbackTimer == null) scanFallbackTimer = setInterval(runMediaScan, 12000);
     if (tickTimer == null) tickTimer = setInterval(() => {
@@ -2402,11 +2489,21 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     scanFirstDue = 0;
     if (scanFallbackTimer != null) { clearInterval(scanFallbackTimer); scanFallbackTimer = null; }
     if (tickTimer != null) { clearInterval(tickTimer); tickTimer = null; }
+    if (barResizeObserver) { try { barResizeObserver.disconnect(); } catch (e) {} barResizeObserver = null; }
+    observedBarParents = new WeakSet();
     if (scanObserver) { try { scanObserver.disconnect(); } catch (e) {} scanObserver = null; }
   }
 
+  function observeBarParent(parent) {
+    if (!parent || !barResizeObserver || document.hidden || observedBarParents.has(parent)) return;
+    try {
+      observedBarParents.add(parent);
+      barResizeObserver.observe(parent);
+    } catch (e) {}
+  }
+
   function boot() {
-    log("脚本已加载 v3.6.2");
+    log("脚本已加载 v3.6.3");
     injectCSS();
     loadLibraryIndex();
     runMediaScan();
@@ -2459,7 +2556,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     videos: () => Array.from(mediaIdToUrl.entries()),
     images: () => Array.from(imageUrlSet),
     perfStats: () => ({
-      scans: scanCount, lastScanMs: lastScanMs,
+      scans: scanCount, incrementalScans: incrementalScans, lastScanMs: lastScanMs, pendingArticles: pendingArticles.size,
       videoCache: mediaIdToUrl.size, imageCache: imageUrlSet.size, perfCache: seenPerf.size,
       observerActive: !!scanObserver,
     }),

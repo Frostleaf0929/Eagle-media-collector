@@ -20,7 +20,8 @@ const fs = require("fs");
 const path = require("path");
 
 const WS = __dirname;
-const OUT = path.join(WS, "eagle-original-drag-clean");
+const FINAL_OUT = path.join(WS, "eagle-original-drag-clean");
+const OUT = FINAL_OUT + "-staging";
 
 // Eagle for Edge 扩展的 ID（商店版）
 const EXT_ID = "cfgchmkedjfehclfhhmgedljhcibojcm";
@@ -277,9 +278,23 @@ function main() {
   console.log("\n================ 报告 ================");
   report.forEach((r) => console.log("  " + r));
   const bad = report.filter((r) => r.startsWith("!!")).length;
-  console.log(bad === 0 ? "\n成功。下一步：Edge → edge://extensions → 开发人员模式 → 加载解压缩的扩展 → 选择：" + OUT
-                        : `\n有 ${bad} 处失败`);
-  process.exit(bad === 0 ? 0 : 1);
+  if (bad !== 0) {
+    console.log(`\n有 ${bad} 处失败；保留 staging 供排查，现有输出目录未改动：${OUT}`);
+    process.exit(1);
+  }
+  // Atomic promotion: a failed patch never leaves a partial final directory.
+  const backup = FINAL_OUT + "-previous";
+  rmrf(backup);
+  if (fs.existsSync(FINAL_OUT)) fs.renameSync(FINAL_OUT, backup);
+  try {
+    fs.renameSync(OUT, FINAL_OUT);
+  } catch (e) {
+    if (fs.existsSync(backup) && !fs.existsSync(FINAL_OUT)) fs.renameSync(backup, FINAL_OUT);
+    throw e;
+  }
+  rmrf(backup);
+  console.log("\n成功（staging 校验通过后已原子替换）。下一步：Edge → edge://extensions → 开发人员模式 → 加载解压缩的扩展 → 选择：" + FINAL_OUT);
+  process.exit(0);
 }
 
 main();
