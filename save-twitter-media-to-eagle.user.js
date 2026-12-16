@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.6.4
+// @version      3.6.5
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -868,17 +868,20 @@
     if (!it) return null;
     const nm = normalizeNameKey(it.name);
     const key = itemKeyOf(it, nm);
-    library.items.set(key, it);
-    if (nm) library.nameItems.set(nm, it);
-    const mk = mediaKey(it.url);
-    if (mk) library.mediaItems.set(mk, it);
-    const sid = statusIdOfUrl(it.url);
+    // Keep only the fields needed for exact membership checks and opening.
+    // Full Eagle records (annotations, paths, sizes, etc.) stay out of RAM.
+    const rec = { id: it.id, name: it.name || "", url: it.url || "" };
+    library.items.set(key, rec);
+    if (nm) library.nameItems.set(nm, rec);
+    const mk = mediaKey(rec.url);
+    if (mk) library.mediaItems.set(mk, rec);
+    const sid = statusIdOfUrl(rec.url);
     if (sid) {
       let m = library.status.get(sid);
       if (!m) { m = new Map(); library.status.set(sid, m); }
-      m.set(key, it);
+      m.set(key, rec);
     }
-    return it;
+    return rec;
   }
 
   // Eagle's `offset` is a PAGE index (it does `items.slice(limit * offset)`), not
@@ -895,8 +898,8 @@
     library.loading = (async () => {
       try {
         const limit = 1000;
-        // Only the newest page is required for first paint. Older pages are
-        // hydrated one at a time on idle callbacks to avoid a startup stall.
+        // First page gives fast first paint. Remaining pages hydrate on idle
+        // callbacks to a complete lightweight index; hidden tabs pause.
         const arr = await fetchLibraryPage(0, limit);
         for (const it of arr) { try { indexItem(it); } catch (e) {} }
         library.nextPage = 1;
@@ -915,10 +918,9 @@
     return library.loading;
   }
 
-  async function loadNextLibraryPage(force) {
+  async function loadNextLibraryPage() {
     if (document.hidden || !library.loaded || !library.hasMore ||
-        library.loading || library.loadingMore || library.refreshing ||
-        (!force && library.nextPage >= MAX_AUTO_LIBRARY_PAGES)) return;
+        library.loading || library.loadingMore || library.refreshing) return;
     library.loadingMore = (async () => {
       try {
         const arr = await fetchLibraryPage(library.nextPage, 1000);
@@ -932,7 +934,6 @@
     scheduleLibraryHydration(120);
   }
 
-  const MAX_AUTO_LIBRARY_PAGES = 4;
   let librarySyncTimer = null;
 
   function scheduleButtonSync() {
@@ -941,8 +942,7 @@
   }
 
   function scheduleLibraryHydration(delay) {
-    if (document.hidden || library.hydrateTimer != null || !library.loaded || !library.hasMore ||
-        library.nextPage >= MAX_AUTO_LIBRARY_PAGES) return;
+    if (document.hidden || library.hydrateTimer != null || !library.loaded || !library.hasMore) return;
     const wait = delay == null ? 120 : delay;
     const schedule = (typeof requestIdleCallback === "function")
       ? (cb) => requestIdleCallback(cb, { timeout: 1500 })
@@ -955,15 +955,15 @@
     // treats any non-null value as pending and the callback clears it.
   }
 
-  // Explicit, bounded history lookup only when the user actually tries to save
-  // an old item. Background hydration stops after MAX_AUTO_LIBRARY_PAGES.
+  // Explicit history lookup when the user tries to save while background
+  // indexing is still incomplete. Background hydration continues to full.
   async function hydrateForSaved(article, media) {
     if (!library.loaded || !library.hasMore || !media.targets.length) return false;
     for (let guard = 0; guard < 30 && library.hasMore; guard++) {
       if (document.hidden) break;
       while (library.loadingMore || library.refreshing) await sleep(30);
       if (!library.hasMore) break;
-      await loadNextLibraryPage({ force: true });
+      await loadNextLibraryPage();
       if (isArticleSaved(article, media)) return true;
     }
     return isArticleSaved(article, media);
@@ -1083,6 +1083,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 .eagle-bar-btn.eagle-fail{ color:var(--x-fg-destructive,#F4212E); --eagle-tone:var(--x-fg-destructive,#F4212E); }
 .eagle-bar-btn.eagle-waiting{ color:var(--x-fg-secondary,#536471); --eagle-tone:var(--x-fg-brand,#1D9BF0); }
 .eagle-bar-btn:hover.eagle-waiting{ color:var(--x-fg-brand,#1D9BF0); }
+.eagle-bar-btn.eagle-checking{ color:var(--x-fg-secondary,#536471); --eagle-tone:var(--x-fg-brand,#1D9BF0); }
+.eagle-bar-btn:hover.eagle-checking{ color:var(--x-fg-brand,#1D9BF0); }
 .eagle-tip-bubble{
   position:fixed; z-index:2147483600; pointer-events:none; opacity:0;
   transform:translateY(-2px); transition:opacity .12s ease,transform .12s ease;
@@ -1675,10 +1677,14 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     return null;
   }
 
+  function libraryIndexing() {
+    return !!(library.loading || library.loadingMore || (library.loaded && library.hasMore));
+  }
+
   function syncButton(btn, article) {
     if (!btn || !article) return;
     if (btn.classList.contains("eagle-busy") || btn.classList.contains("eagle-pending")) return;
-    btn.classList.remove("eagle-saved", "eagle-fail", "eagle-waiting");
+    btn.classList.remove("eagle-saved", "eagle-fail", "eagle-waiting", "eagle-checking");
     setButtonTip(btn, BTN_TITLE);
     const media = collectMedia(article);
     if (!media.hasMedia) return;
@@ -1690,6 +1696,9 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (isArticleSaved(article, media)) {
       btn.classList.add("eagle-saved");
       setButtonTip(btn, "已保存到 Eagle");
+    } else if (libraryIndexing()) {
+      btn.classList.add("eagle-checking");
+      setButtonTip(btn, "正在核对 Eagle 收藏…");
     }
   }
 
@@ -1787,6 +1796,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   async function doSaveAll(btn, targets, article, extra) {
     btn.classList.add("eagle-busy");
+    btn.classList.remove("eagle-checking", "eagle-waiting");
     flashButtonTip(btn, "正在保存…", 1500);
     const total = targets.length;
     const results = [];   // { index, url, name, item, error }
@@ -2581,7 +2591,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function boot() {
-    log("脚本已加载 v3.6.4");
+    log("脚本已加载 v3.6.5");
     injectCSS();
     loadLibraryIndex();
     runMediaScan();
@@ -2638,7 +2648,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       videoCache: mediaIdToUrl.size, imageCache: imageUrlSet.size, perfCache: seenPerf.size,
       observerActive: !!scanObserver,
       libraryPages: library.nextPage, libraryLoaded: library.loaded, libraryHasMore: library.hasMore,
-      libraryAutoPageCap: MAX_AUTO_LIBRARY_PAGES, activeBarObservers: observedBarParents.size,
+      libraryComplete: !!(library.loaded && !library.hasMore && !library.loading && !library.loadingMore),
+      libraryIndexed: library.items.size, activeBarObservers: observedBarParents.size,
     }),
     targets: (a) => collectTargets(a || document.querySelector("article")),
     media: (a) => collectMedia(a || document.querySelector("article")),
