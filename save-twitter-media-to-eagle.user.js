@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.2.11
+// @version      3.3.0
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -19,9 +19,10 @@
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_registerMenuCommand
+// @grant        unsafeWindow
 // @connect      localhost
 // @connect      127.0.0.1
-// @run-at       document-idle
+// @run-at       document-start
 // ==/UserScript==
 
 /* eslint-disable no-console */
@@ -37,6 +38,12 @@
   const MAX_NAME_LEN = 126;
 
   const log = (...a) => { if (DEBUG) console.log(TAG, ...a); };
+
+  // Tampermonkey may run this script in an isolated world. Hooks on `window`
+  // would then never see X's own requests; use the page window when available.
+  const pageWin = (function () {
+    try { return (typeof unsafeWindow !== "undefined" && unsafeWindow) || window; } catch (e) { return window; }
+  })();
 
   // 默认模板：不再带末尾那串长推文ID（用户反馈太丑）。
   // 同时下载多个文件时，会自动在末尾加 -01 / -02 序号（见 applySeq）。
@@ -192,7 +199,7 @@
         }
       } catch (e) {}
     }
-    if (text.includes("pbs.twimg.com/media/")) {
+    if (text.includes("pbs.twimg.com/")) {
       try {
         let m;
         IMG_URL_RE.lastIndex = 0;
@@ -201,44 +208,56 @@
     }
   }
 
-  const origFetch = window.fetch;
-  if (typeof origFetch === "function") {
-    window.fetch = function (...args) {
-      const p = origFetch.apply(this, args);
-      try {
-        p.then((res) => {
+  // Install network hooks as early as possible. With @run-at document-start
+  // this runs before X starts the first timeline request, so video URLs no
+  // longer have to wait for a later play/scroll before the button becomes usable.
+  function installNetworkHooks() {
+    try {
+      if (!pageWin || pageWin.__eagleMediaNetHooked_v330) return;
+      const origFetch = pageWin.fetch;
+      if (typeof origFetch === "function") {
+        pageWin.fetch = function (...args) {
+          const p = origFetch.apply(pageWin, args);
           try {
-            const u = (res && res.url) || (args[0] && args[0].url) || String(args[0] || "");
-            const ct = res && res.headers && res.headers.get && res.headers.get("content-type");
-            const looksJson = (ct && /json/i.test(ct)) || /graphql|Tweet|Timeline|Search/i.test(u);
-            if (looksJson && res.clone) res.clone().text().then(harvest).catch(() => {});
+            p.then((res) => {
+              try {
+                const u = (res && res.url) || (args[0] && args[0].url) || String(args[0] || "");
+                const ct = res && res.headers && res.headers.get && res.headers.get("content-type");
+                const looksJson = (ct && /json/i.test(ct)) || /graphql|Tweet|Timeline|Search/i.test(u);
+                if (looksJson && res.clone) res.clone().text().then(harvest).catch(() => {});
+              } catch (e) {}
+            }).catch(() => {});
           } catch (e) {}
-        }).catch(() => {});
-      } catch (e) {}
-      return p;
-    };
-  }
+          return p;
+        };
+      }
 
-  const OrigXHR = window.XMLHttpRequest;
-  if (OrigXHR && OrigXHR.prototype) {
-    const origOpen = OrigXHR.prototype.open;
-    const origSend = OrigXHR.prototype.send;
-    OrigXHR.prototype.open = function (method, url, ...rest) {
-      this.__eagleUrl = url;
-      return origOpen.call(this, method, url, ...rest);
-    };
-    OrigXHR.prototype.send = function (...args) {
-      try {
-        this.addEventListener("load", () => {
+      const OrigXHR = pageWin.XMLHttpRequest;
+      if (OrigXHR && OrigXHR.prototype) {
+        const origOpen = OrigXHR.prototype.open;
+        const origSend = OrigXHR.prototype.send;
+        OrigXHR.prototype.open = function (method, url, ...rest) {
+          this.__eagleUrl = url;
+          return origOpen.call(this, method, url, ...rest);
+        };
+        OrigXHR.prototype.send = function (...args) {
           try {
-            const u = this.__eagleUrl || "";
-            if (/graphql|Tweet|Timeline|Search/i.test(u)) harvest(this.responseText);
+            this.addEventListener("load", () => {
+              try {
+                const u = this.__eagleUrl || "";
+                if (/graphql|Tweet|Timeline|Search/i.test(u)) harvest(this.responseText);
+              } catch (e) {}
+            });
           } catch (e) {}
-        });
-      } catch (e) {}
-      return origSend.apply(this, args);
-    };
+          return origSend.apply(this, args);
+        };
+      }
+      pageWin.__eagleMediaNetHooked_v330 = true;
+    } catch (e) {
+      log("网络钩子安装失败（降级为定期扫描）", e && e.message);
+    }
   }
+  installNetworkHooks();
 
   const seenPerf = new Set();
   function scanPerformance() {
@@ -258,11 +277,17 @@
     } catch (e) {}
   }
 
+  const seenScripts = new WeakSet();
   function scanScripts() {
     try {
       for (const e of document.querySelectorAll('script[type="application/json"], script:not([src])')) {
+        if (seenScripts.has(e)) continue;
         const t = e.textContent;
-        if (t && t.length > 40 && (t.includes("video.twimg.com") || t.includes("pbs.twimg.com/media/") || t.includes("pbs.twimg.com/card_img/"))) harvest(t);
+        if (!t || t.length <= 40) continue;
+        if (t.includes("video.twimg.com") || t.includes("pbs.twimg.com/")) {
+          seenScripts.add(e);
+          harvest(t);
+        }
       }
     } catch (e) {}
   }
@@ -299,29 +324,131 @@
     return !!getCfg("catchQuoteImage");
   }
 
-  function videosIn(article) {
-    const out = [];
-    const allowQuote = quoteAllowed();
+  /* 找到属于当前这条推文（而不是它引用的推文）的第一个元素。 */
+  function ownQuery(article, selector) {
     try {
-      for (const v of article.querySelectorAll("video")) {
-        if (!allowQuote && isInQuotedTweet(v, article)) continue;
-        const pid = mediaIdOf(v.getAttribute("poster") || "");
-        let url = null;
-        if (pid && mediaIdToUrl.has(pid)) url = mediaIdToUrl.get(pid);
-        else {
-          const sid = mediaIdOf(v.currentSrc || v.getAttribute("src") || "");
-          if (sid && mediaIdToUrl.has(sid)) url = mediaIdToUrl.get(sid);
-        }
-        if (url) out.push(url);
+      for (const node of article.querySelectorAll(selector)) {
+        if (!isInQuotedTweet(node, article)) return node;
       }
     } catch (e) {}
-    if (!out.length) {
+    return null;
+  }
+
+  const RESERVED_HANDLES = new Set([
+    "home", "explore", "search", "notifications", "messages", "i", "web",
+    "settings", "compose", "bookmarks", "communities", "premium", "lists",
+  ]);
+
+  function parseStatusHref(href) {
+    if (!href) return null;
+    const m = String(href).match(/\/([^/?#]+)\/status\/(\d+)(?:[/?#]|$)/);
+    if (!m) return null;
+    const handle = RESERVED_HANDLES.has(m[1].toLowerCase()) ? "" : m[1];
+    return { id: m[2], handle: handle };
+  }
+
+  /* 当前推文的身份：{ id, handle, url }。
+     只认“属于这条推文”的 status 链接，避免把引用推文或首页地址当成它自己的链接。 */
+  function getStatusInfo(article) {
+    if (!article) return null;
+    const finish = (s) => {
+      if (!s || !s.id) return null;
+      const handle = s.handle || "";
+      return {
+        id: s.id,
+        handle: handle,
+        url: "https://x.com/" + (handle || "i/web") + "/status/" + s.id,
+      };
+    };
+    try {
+      let fallback = null;
+      for (const a of article.querySelectorAll('a[href*="/status/"]')) {
+        if (isInQuotedTweet(a, article)) continue;
+        const s = parseStatusHref(a.getAttribute("href"));
+        if (!s) continue;
+        const aid = a.id || "";
+        if (a.querySelector("time") || /-time$/.test(aid)) return finish(s);
+        if (!fallback) fallback = s;
+      }
+      if (fallback) return finish(fallback);
+      // 新版 X-web DOM：内层 <article role="none"> 包在 [role="article"][data-href] 里
+      const holder = article.closest && article.closest('[role="article"][data-href], [data-href*="/status/"]');
+      if (holder) {
+        const s = parseStatusHref(holder.getAttribute("data-href"));
+        if (s) return finish(s);
+      }
+      const own = parseStatusHref(article.getAttribute && article.getAttribute("data-href"));
+      if (own) return finish(own);
+    } catch (e) {}
+    // 单条推文详情页没有可用的链接锚点时，才退回页面 URL；时间线不猜。
+    try {
+      const m = location.pathname.match(/^\/([^/]+)\/status\/(\d+)(?:[/?#]|$)/);
+      if (m) {
+        const arts = document.querySelectorAll("article");
+        if (arts.length <= 1 || (arts[0] && (arts[0] === article || arts[0].contains(article)))) {
+          return finish({ id: m[2], handle: RESERVED_HANDLES.has(m[1].toLowerCase()) ? "" : m[1] });
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function tweetTextOf(article) {
+    if (!article) return "";
+    let node = ownQuery(article, '[data-testid="tweetText"]');
+    if (!node) {
+      // New X-web DOM (2026): the text lives in a span whose id ends in "-text"
+      // and is listed in the owning [role="article"] wrapper's aria-labelledby.
       try {
-        const vids = article.querySelectorAll("video");
-        if (vids.length === 1 && !vids[0].parentElement) { /* 不会发生，占位 */ }
+        const holder = article.closest && article.closest('[role="article"][aria-labelledby]');
+        if (holder) {
+          for (const token of (holder.getAttribute("aria-labelledby") || "").split(/\s+/)) {
+            if (!/-text$/.test(token)) continue;
+            const cand = document.getElementById(token);
+            if (cand && article.contains(cand)) { node = cand; break; }
+          }
+        }
       } catch (e) {}
     }
-    return uniq(out);
+    if (!node) node = ownQuery(article, '[id$="-text"]');
+    return node && node.textContent ? node.textContent.trim() : "";
+  }
+
+  /* 从 poster 直接推出 GIF 的 mp4 地址。
+     X 的 GIF 就是位于 /tweet_video/<id>.mp4 的无声 mp4，poster 也在同一个 id 下，
+     所以这类推文不需要等网络响应就能立刻收藏。 */
+  function directGifUrlFromPoster(poster) {
+    const m = String(poster || "").match(/tweet_video_thumb\/([0-9A-Za-z_-]+)/);
+    return m ? "https://video.twimg.com/tweet_video/" + m[1] + ".mp4" : null;
+  }
+
+  /* 把某个 <video> 解析成可下载的 mp4 地址；解析不到返回 null（按钮仍会提前出现）。 */
+  function videoUrlOf(v) {
+    if (!v) return null;
+    try {
+      const cands = [v.getAttribute("src"), v.currentSrc];
+      for (const s of v.querySelectorAll("source[src]")) cands.push(s.getAttribute("src"));
+      for (const raw of cands) {
+        if (!raw) continue;
+        const u = String(raw).replace(/\\\//g, "/");
+        if (!isPlainMp4(u)) continue;
+        const id = mediaIdOf(u);
+        if (id) offerVideo(id, u);
+        if (id && mediaIdToUrl.has(id)) return mediaIdToUrl.get(id);
+        return u;
+      }
+      const poster = v.getAttribute("poster") || "";
+      const pid = mediaIdOf(poster);
+      if (pid && mediaIdToUrl.has(pid)) return mediaIdToUrl.get(pid);
+      const direct = directGifUrlFromPoster(poster);
+      if (direct && pid) {
+        offerVideo(pid, direct);
+        return direct;
+      }
+      const sid = mediaIdOf(v.currentSrc || v.getAttribute("src") || "");
+      if (sid && mediaIdToUrl.has(sid)) return mediaIdToUrl.get(sid);
+    } catch (e) {}
+    return null;
   }
 
   function imagesIn(article) {
@@ -335,6 +462,54 @@
       }
     } catch (e) {}
     return uniq(out);
+  }
+
+  /* 这条推文现在的媒体状态：
+     targets  = 已拿到地址、可以提交给 Eagle 的项；
+     pending  = 还没拿到地址的视频数（按钮照常出现，等地址到手再转为可收藏）；
+     hasMedia = 是否有资格显示按钮（由 catchVideo / catchImage 设置决定）。 */
+  function collectMedia(article) {
+    const targets = [];
+    let pending = 0;
+    if (!article) return { targets: targets, pending: 0, hasMedia: false };
+    if (getCfg("catchVideo")) {
+      const allowQuote = quoteAllowed();
+      const unresolvedKeys = new Set();
+      try {
+        let idx = 0;
+        for (const v of article.querySelectorAll("video")) {
+          if (!allowQuote && isInQuotedTweet(v, article)) continue;
+          const url = videoUrlOf(v);
+          if (url) {
+            targets.push({ type: "video", url: url });
+          } else {
+            const pid = mediaIdOf(v.getAttribute("poster") || "") || mediaIdOf(v.currentSrc || "");
+            const key = pid || ("anon:" + (v.getAttribute("src") || idx));
+            idx++;
+            if (!unresolvedKeys.has(key)) {
+              unresolvedKeys.add(key);
+              pending++;
+            }
+          }
+        }
+      } catch (e) {}
+    }
+    if (getCfg("catchImage")) {
+      for (const u of imagesIn(article)) targets.push({ type: "image", url: u });
+    }
+    const seen = new Set();
+    const out = [];
+    for (const t of targets) {
+      const k = t.type + ":" + t.url;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(t);
+    }
+    return { targets: out, pending: pending, hasMedia: out.length > 0 || pending > 0 };
+  }
+
+  function collectTargets(article) {
+    return collectMedia(article).targets;
   }
 
   /* =========================== 三、Eagle 接口 =========================== */
@@ -381,11 +556,26 @@
     return res.json();
   }
 
-  function saveToEagle(url, name, extra) {
-    const payload = { url, name, website: location.href };
+  function pageFallbackUrl() {
+    try {
+      const u = new URL(location.href);
+      return u.origin + u.pathname;
+    } catch (e) { return location.href; }
+  }
+
+  function saveToEagle(url, name, extra, article) {
+    const art = article || null;
+    const status = art ? getStatusInfo(art) : null;
+    const website = status && status.url ? status.url : pageFallbackUrl();
+    // `notification: true` makes Eagle send its own native "download complete"
+    // notification (the same channel the official extension uses when dragging).
+    const payload = { url: url, name: name, website: website, notification: true };
     if (extra && extra.folderId) payload.folderId = extra.folderId;
     if (extra && extra.tags && extra.tags.length) payload.tags = extra.tags;
-    if (extra && extra.annotation) payload.annotation = extra.annotation;
+    // Direct clicks used to send no annotation at all. Save the tweet text as
+    // the Eagle note; an explicit note typed in the category panel still wins.
+    const annotation = (extra && extra.annotation) || (art ? tweetTextOf(art) : "");
+    if (annotation) payload.annotation = annotation;
     return apiPost("/api/item/addFromURL", payload);
   }
 
@@ -406,36 +596,64 @@
       "user-name": "", "user-id": "", "status-id": "", "date-time": "",
       "full-text": "", "file-name": "", "file-type": "",
     };
+    const status = getStatusInfo(article);
+    if (status) {
+      meta["status-id"] = status.id;
+      meta["user-id"] = status.handle || "";
+    }
     try {
       if (article) {
-        for (const a of article.querySelectorAll('a[href^="/"]')) {
-          const h = a.getAttribute("href") || "";
-          const m = h.match(/^\/([A-Za-z0-9_]+)$/);
-          if (m) { meta["user-id"] = m[1]; break; }
+        // First look for a handle in the author block; fall back to the first
+        // plain /handle link that belongs to this tweet (not its quoted tweet).
+        let fromName = "";
+        const nameEl = ownQuery(article, '[data-testid="User-Name"]');
+        const authorBox = nameEl || ownQuery(article, '[id$="-author"]');
+        if (authorBox) {
+          for (const a of authorBox.querySelectorAll('a[href^="/"]')) {
+            if (isInQuotedTweet(a, article)) continue;
+            const h = a.getAttribute("href") || "";
+            const m = h.match(/^\/([A-Za-z0-9_]+)$/);
+            if (m && !RESERVED_HANDLES.has(m[1].toLowerCase())) { fromName = m[1]; break; }
+          }
         }
-        const timeEl = article.querySelector("time[datetime]");
+        if (!fromName) {
+          for (const a of article.querySelectorAll('a[href^="/"]')) {
+            if (isInQuotedTweet(a, article)) continue;
+            const h = a.getAttribute("href") || "";
+            const m = h.match(/^\/([A-Za-z0-9_]+)$/);
+            if (m && !RESERVED_HANDLES.has(m[1].toLowerCase())) { fromName = m[1]; break; }
+          }
+        }
+        if (fromName) meta["user-id"] = fromName;
+
+        const timeEl = ownQuery(article, "time[datetime]");
         if (timeEl) meta["date-time"] = fmtDateTime(new Date(timeEl.getAttribute("datetime")));
-        const txt = article.querySelector('[data-testid="tweetText"]');
-        if (txt && txt.textContent) meta["full-text"] = txt.textContent;
-        const nameEl = article.querySelector('[data-testid="User-Name"]');
-        if (nameEl && nameEl.textContent) {
-          let s = nameEl.textContent.trim();
-          s = s.replace(new RegExp("\\s*@" + meta["user-id"] + "[\\s\\S]*$"), "").trim();
+        meta["full-text"] = tweetTextOf(article);
+        if (authorBox && authorBox.textContent) {
+          let s = "";
+          try {
+            const nameNode = authorBox.querySelector('div[dir="auto"]');
+            if (nameNode && nameNode.textContent) s = nameNode.textContent.trim();
+          } catch (e) {}
+          if (!s) s = authorBox.textContent.trim();
+          if (meta["user-id"]) {
+            const uid = meta["user-id"].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            s = s.replace(new RegExp("\\s*@" + uid + "[\\s\\S]*$"), "").trim();
+          }
           s = s.replace(/^[·\s]+/, "");
           meta["user-name"] = s;
         }
       }
     } catch (e) {}
 
-    try {
-      const m = location.pathname.match(/\/status\/(\d+)/);
-      if (m) meta["status-id"] = m[1];
-    } catch (e) {}
     if (!meta["status-id"]) {
+      // Last resort for non-tweet pages/mirrors without status anchors: keep the
+      // old media-id fallback so something deterministic still lands in the name.
       const mid = (function () {
         try {
           for (const v of article ? article.querySelectorAll("video") : []) {
-            const id = mediaIdOf(v.getAttribute("poster") || "");
+            if (!quoteAllowed() && isInQuotedTweet(v, article)) continue;
+            const id = mediaIdOf(v.getAttribute("poster") || "") || mediaIdOf(v.getAttribute("src") || "");
             if (id) return id;
           }
         } catch (e) {}
@@ -495,10 +713,18 @@
   /* =========================== 五、判重与保存 =========================== */
 
   const savedIds = new Set();
-  const libraryIndex = new Set();
-  const pendingUrls = new Set();
-  let libraryLoaded = false;
-  let libraryLoading = null;
+  const library = {
+    loaded: false,
+    loading: null,
+    refreshing: null,
+    lastRefresh: 0,
+    items: new Map(),        // item key -> item
+    mediaItems: new Map(),   // media key -> item (only if Eagle kept a media URL)
+    nameItems: new Map(),    // normalized name (without leading @) -> item
+    status: new Map(),       // tweet status id -> Map<item key, item>
+  };
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   function mediaKey(u) {
     const v = mediaIdOf(u);
@@ -508,99 +734,162 @@
     return null;
   }
 
+  function statusIdOfUrl(u) {
+    if (!u) return null;
+    const m = String(u).match(/\/(?:status|statuses)\/(\d+)(?:[/?#]|$)/);
+    return m ? m[1] : null;
+  }
+
+  // Eagle stores `website` in item.url (not the media URL), so:
+  //   - plugin saves now carry the canonical tweet link -> indexed by status id
+  //   - official drag saves carry the same kind of tweet link -> also by status id
+  //   - legacy plugin saves (url = x.com/home) -> indexed by normalized file name
+  //   - any items whose url really is a media URL -> indexed by media id as before
+  function normalizeNameKey(s) {
+    return nameForMatch(s).replace(/^@+/, "");
+  }
+
+  function itemKeyOf(it, nameKey) {
+    if (it && it.id) return String(it.id);
+    return [nameKey || "", String((it && it.url) || ""), String((it && it.size) || ""), String((it && it.btime) || "")].join("|");
+  }
+
+  function indexItem(it) {
+    if (!it) return null;
+    const nm = normalizeNameKey(it.name);
+    const key = itemKeyOf(it, nm);
+    library.items.set(key, it);
+    if (nm) library.nameItems.set(nm, it);
+    const mk = mediaKey(it.url);
+    if (mk) library.mediaItems.set(mk, it);
+    const sid = statusIdOfUrl(it.url);
+    if (sid) {
+      let m = library.status.get(sid);
+      if (!m) { m = new Map(); library.status.set(sid, m); }
+      m.set(key, it);
+    }
+    return it;
+  }
+
+  // Eagle's `offset` is a PAGE index (it does `items.slice(limit * offset)`), not
+  // an item offset. Passing an item count here silently returned page 0 only and
+  // left every item beyond the first 1000 invisible to saved-state detection.
+  async function fetchLibraryPage(page, limit) {
+    const res = await apiGet("/api/item/list?limit=" + limit + "&offset=" + page + "&orderBy=CREATEDATE");
+    return (res && res.data) || [];
+  }
+
   async function loadLibraryIndex() {
-    if (libraryLoaded) return;
-    if (libraryLoading) return libraryLoading;
-    libraryLoading = (async () => {
+    if (library.loaded) return;
+    if (library.loading) return library.loading;
+    library.loading = (async () => {
       try {
         const limit = 1000;
-        for (let offset = 0, guard = 0; guard < 30; guard++, offset += limit) {
-          const res = await apiGet("/api/item/list?limit=" + limit + "&offset=" + offset + "&orderBy=CREATEDATE");
-          const arr = (res && res.data) || [];
-          for (const it of arr) {
-            if (!it) continue;
-            const ext = String(it.ext || "").toLowerCase();
-            if (!VIDEO_EXTS.includes(ext) && !IMAGE_EXTS.includes(ext)) continue;
-            if (it.url) {
-              const k = mediaKey(it.url);
-              if (k) libraryIndex.add(k);
-            }
-          }
+        for (let page = 0, guard = 0; guard < 30; guard++, page++) {
+          const arr = await fetchLibraryPage(page, limit);
+          for (const it of arr) { try { indexItem(it); } catch (e) {} }
           if (arr.length < limit) break;
         }
-        libraryLoaded = true;
-        log("库索引完成，key", libraryIndex.size);
+        library.loaded = true;
+        library.lastRefresh = Date.now();
+        log("库索引完成，条目", library.items.size, "推文", library.status.size);
       } catch (e) {
         log("库索引失败（判重降级）", e.message);
       } finally {
-        libraryLoading = null;
+        library.loading = null;
         syncAllButtons();
       }
     })();
-    return libraryLoading;
+    return library.loading;
   }
 
-  function isSaved(url) {
-    const k = mediaKey(url);
-    if (!k) return false;
-    return savedIds.has(k) || libraryIndex.has(k);
+  // Cheap incremental refresh: only the newest items, used on a timer / focus
+  // so saves made by the official drag-and-drop extension turn the button green.
+  async function refreshLibrary(limit) {
+    if (library.loading) return library.loading;
+    if (!library.loaded) return loadLibraryIndex();
+    if (library.refreshing) return library.refreshing;
+    library.refreshing = (async () => {
+      try {
+        const arr = await fetchLibraryPage(0, Math.min(limit || 100, 500));
+        for (const it of arr) { try { indexItem(it); } catch (e) {} }
+        library.lastRefresh = Date.now();
+      } catch (e) {}
+      finally { library.refreshing = null; }
+    })();
+    return library.refreshing;
   }
 
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  function isArticleSaved(article, media) {
+    if (!media || !media.targets || !media.targets.length) return false;
+    const expected = media.targets.length + (media.pending || 0);
+    const keys = media.targets.map((t) => mediaKey(t.url));
+    if (keys.length && keys.every((k) => k && (savedIds.has(k) || library.mediaItems.has(k)))) return true;
 
-  async function findByKey(key) {
-    if (!key) return null;
-    try {
-      const res = await apiGet("/api/item/list?limit=80&orderBy=CREATEDATE");
-      for (const it of (res && res.data) || []) {
-        if (!it || !it.url) continue;
-        if (mediaKey(it.url) === key) return it;
-      }
-    } catch (e) {}
-    return null;
-  }
-
-  /* ---------------------------------------------------------------------------
-     为什么需要「按名字匹配」
-
-     saveToEagle 提交的是 { url: 媒体地址, name, website: 推文页地址 }。
-     实测发现：Eagle 条目里 it.url 存的是 **website（推文页地址）**，
-     而不是我们提交的媒体地址 —— 所以拿 it.url 去 mediaKey() 永远是 null，
-     严格 URL 匹配从设计上就不可能成功。
-
-     症状：文件其实已经下载进库了，脚本却在 45 秒后报「没有出现在库里」。
-     对策：URL 匹配失败时，回退到按 **名称** 匹配（名称是脚本按模板生成的，确定性强）。
-     --------------------------------------------------------------------------- */
-  function nameForMatch(s) {
-    return String(s == null ? "" : s).replace(/\s+/g, " ").trim().toLowerCase();
+    const status = getStatusInfo(article);
+    if (status && status.id) {
+      const m = library.status.get(status.id);
+      if (m && m.size >= expected) return true;
+    }
+    if (!media.pending) {
+      try {
+        const names = media.targets.map((t, i) =>
+          normalizeNameKey(applySeq(buildName(article, t.url), i, media.targets.length)));
+        if (names.length && names.every((n) => n && library.nameItems.has(n))) return true;
+      } catch (e) {}
+    }
+    return false;
   }
 
   function itemMatches(it, key, wantName) {
     if (!it) return false;
-    // ① 老路：URL 能抽出媒体 ID 就直接比 ID
+    // ① URL 里真有媒体 ID 时直接比 ID
     if (key && it.url && mediaKey(it.url) === key) return true;
-    // ② 新路：按名称比（同时覆盖多文件时的 "名字-01" 后缀）
+    // ② 按名称比：Eagle 的 item.url 通常存 website，名称是唯一稳定残留
     const n = nameForMatch(it.name);
     const w = nameForMatch(wantName);
     if (!n || !w) return false;
     if (n === w) return true;
-    return n.startsWith(w) && /^-\d{2,3}$/.test(n.slice(w.length));
+    // 官方拖拽标题是 "@handle 正文"，插件文件名不带 @
+    const nn = n.replace(/^@+/, "");
+    const wn = w.replace(/^@+/, "");
+    if (nn && nn === wn) return true;
+    if (n.startsWith(w) && /^-\d{2,3}$/.test(n.slice(w.length))) return true;
+    return !!nn && nn.startsWith(wn) && /^-\d{2,3}$/.test(nn.slice(wn.length));
   }
 
   async function findByKeyOrName(key, wantName) {
+    if (key && library.mediaItems.has(key)) return library.mediaItems.get(key);
+    const nk = normalizeNameKey(wantName);
+    if (nk && library.nameItems.has(nk)) return library.nameItems.get(nk);
     try {
       const res = await apiGet("/api/item/list?limit=80&orderBy=CREATEDATE");
       for (const it of (res && res.data) || []) {
-        if (itemMatches(it, key, wantName)) return it;
+        if (itemMatches(it, key, wantName)) { indexItem(it); return it; }
       }
     } catch (e) {}
     return null;
+  }
+
+  function nameForMatch(s) {
+    return String(s == null ? "" : s).replace(/\s+/g, " ").trim().toLowerCase();
   }
 
   /* =========================== 六、样式 =========================== */
 
   const CSS = `
-.eagle-bar-wrap{ display:inline-flex; align-items:center; flex:0 0 auto; margin-left:4px; gap:2px; }
+.eagle-bar-wrap{ display:inline-flex; align-items:center; justify-content:center; flex:0 0 auto; align-self:center; height:34.75px; line-height:0; margin-left:4px; gap:2px; }
+/* X 操作栏里的 Grok 图标偶尔比其它图标高约 6px：它是由自己的链接/按钮包着的，
+   图标按行内基线排版而不是按控件中线。只修正已经插入 Eagle 按钮的那一条操作栏，
+   把 Grok 控件本身变成 flex 居中并让图标按块级渲染；不改尺寸、间距或其它图标。 */
+div[role="group"]:has(> .eagle-bar-wrap){ align-items:center; }
+div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.contents), button[aria-label*="Grok" i], a[aria-label*="Grok" i], a[href*="/i/grok"], a[href*="/grok"], [data-testid*="grok" i]:not(.contents)){
+  display:inline-flex; align-items:center; justify-content:center; align-self:center;
+  line-height:1; vertical-align:middle;
+}
+div[role="group"]:has(> .eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.contents), button[aria-label*="Grok" i], a[aria-label*="Grok" i], a[href*="/i/grok"], a[href*="/grok"], [data-testid*="grok" i]:not(.contents)) svg{
+  display:block; margin-top:0; margin-bottom:0; vertical-align:middle;
+}
 .eagle-bar-btn{
   display:inline-flex; align-items:center; justify-content:center;
   width:34.75px; height:34.75px; padding:0; margin:0; border:0; border-radius:9999px;
@@ -614,6 +903,8 @@
 .eagle-bar-btn.eagle-busy .eagle-badge{ fill:#E3B341; }
 .eagle-bar-btn.eagle-pending .eagle-badge{ fill:#3B9BFF; }
 .eagle-bar-btn.eagle-fail .eagle-badge{ fill:#F5386E; }
+.eagle-bar-btn.eagle-waiting{ opacity:.55; }
+.eagle-bar-btn.eagle-waiting .eagle-badge{ fill:#8b8f96; }
 .eagle-bar-btn.eagle-gear svg{ width:17px; height:17px; }
 .eagle-bar-btn.eagle-gear .gear-stroke{ stroke:#8b8f96; fill:none; stroke-width:1.7; transition:stroke .2s; }
 .eagle-bar-btn.eagle-gear:hover .gear-stroke{ stroke:#5FB0FF; }
@@ -776,12 +1067,15 @@
   </g>
 </svg>`;
 
+  const BTN_TITLE = "保存原视频/原图到 Eagle\n（右键切换是否弹出分类面板）";
+  const WAITING_TITLE = "正在获取视频地址…\n先点一下播放，地址到手后即可收藏";
+
   function makeBarButton(article) {
     const wrap = el("div", "eagle-bar-wrap");
 
     const btn = el("button", "eagle-bar-btn", ICON_SVG);
     btn.type = "button";
-    btn.title = "保存原视频/原图到 Eagle\n（右键切换是否弹出分类面板）";
+    btn.title = BTN_TITLE;
     btn.setAttribute("aria-label", "保存媒体到 Eagle");
     btn.addEventListener("click", (ev) => {
       ev.preventDefault(); ev.stopPropagation();
@@ -811,14 +1105,20 @@
   function findActionBar(article) {
     if (!article) return null;
     try {
-      const groups = article.querySelectorAll('div[role="group"]');
+      // 新版 X-web 在操作栏上带稳定的 data-engagement-action 标记，优先用它。
+      const marked = article.querySelector('[data-engagement-action="reply"]');
+      if (marked && !isInQuotedTweet(marked, article)) {
+        const g = marked.closest('div[role="group"]') || marked.parentElement;
+        if (g && !isInQuotedTweet(g, article)) return g;
+      }
+      const groups = Array.from(article.querySelectorAll('div[role="group"]')).filter((g) => !isInQuotedTweet(g, article));
       for (const g of groups) {
         const btns = g.querySelectorAll("button");
         if (btns.length < 3) continue;
         let hit = 0;
         for (const b of btns) {
           const l = (b.getAttribute("aria-label") || "").toLowerCase();
-          if (/reply|repost|like|bookmark|share|转发|回复|喜欢|书签|分享/.test(l)) hit++;
+          if (/reply|repost|retweet|like|bookmark|share|grok|转发|回复|喜欢|书签|分享|書籤|回覆|轉發|喜歡/.test(l)) hit++;
         }
         if (hit >= 2) return g;
       }
@@ -826,26 +1126,35 @@
     } catch (e) { return null; }
   }
 
-  function collectTargets(article) {
-    const out = [];
-    if (getCfg("catchVideo")) for (const u of videosIn(article)) out.push({ type: "video", url: u });
-    if (getCfg("catchImage")) for (const u of imagesIn(article)) out.push({ type: "image", url: u });
-    return out;
+  function ownedWrap(article) {
+    try {
+      for (const w of article.querySelectorAll(".eagle-bar-wrap")) {
+        if (!isInQuotedTweet(w, article)) return w;
+      }
+    } catch (e) {}
+    return null;
   }
 
   function syncButton(btn, article) {
     if (!btn || !article) return;
-    if (btn.classList.contains("eagle-busy")) return;
-    btn.classList.remove("eagle-saved", "eagle-fail", "eagle-pending");
-    const targets = collectTargets(article);
-    if (targets.length && targets.every((t) => isSaved(t.url))) btn.classList.add("eagle-saved");
+    if (btn.classList.contains("eagle-busy") || btn.classList.contains("eagle-pending")) return;
+    btn.classList.remove("eagle-saved", "eagle-fail", "eagle-waiting");
+    btn.title = BTN_TITLE;
+    const media = collectMedia(article);
+    if (!media.hasMedia) return;
+    if (media.pending > 0) {
+      btn.classList.add("eagle-waiting");
+      btn.title = WAITING_TITLE;
+      return;
+    }
+    if (isArticleSaved(article, media)) btn.classList.add("eagle-saved");
   }
 
   function syncAllButtons() {
     let articles = [];
     try { articles = Array.from(document.querySelectorAll("article")); } catch (e) { return; }
     for (const art of articles) {
-      const wrap = art.querySelector(".eagle-bar-wrap");
+      const wrap = ownedWrap(art);
       if (!wrap) continue;
       syncButton(wrap.querySelector(".eagle-bar-btn"), art);
     }
@@ -856,14 +1165,13 @@
     let articles = [];
     try { articles = Array.from(document.querySelectorAll("article")); } catch (e) { return; }
     for (const art of articles) {
-      if (art.querySelector(".eagle-bar-wrap")) continue;
-      // 注入条件必须与「实际能收藏什么」完全一致：
-      // 统一用 collectTargets()，避免出现「能保存但按钮不出现」。
-      // （这里曾经写死只认 video 与 pbs.twimg.com/media/，
-      //   所以带链接卡片预览图 card_img 的推文永远没有按钮 —— 已修正）
-      let has = false;
-      try { has = collectTargets(art).length > 0; } catch (e) {}
-      if (!has) continue;
+      if (ownedWrap(art)) continue;
+      // Show the button as soon as the tweet HAS media (even if the video's mp4
+      // address has not arrived yet); it renders as a waiting state and turns
+      // usable automatically once harvest() finds the address.
+      let media = null;
+      try { media = collectMedia(art); } catch (e) {}
+      if (!media || !media.hasMedia) continue;
       const bar = findActionBar(art);
       if (!bar) continue;
       const wrap = makeBarButton(art);
@@ -876,13 +1184,18 @@
 
   async function handleClick(btn, article) {
     if (btn.classList.contains("eagle-busy")) return;
-    const targets = collectTargets(article);
+    const media = collectMedia(article);
+    const targets = media.targets;
+    if (media.pending > 0) {
+      btn.classList.add("eagle-waiting");
+      btn.title = WAITING_TITLE;
+      toast("视频地址还没抓到，请先点一下播放，等地址到手后再点收藏。");
+      return;
+    }
     if (!targets.length) {
-      let vids = 0;
-      try { vids = article.querySelectorAll("video").length; } catch (e) {}
       btn.classList.add("eagle-fail");
       toast(
-        (vids ? "视频地址还没抓到，请先点一下播放，等 2 秒再试。" : "这条推文里没找到可收藏的媒体。") +
+        "这条推文里没找到可收藏的媒体。" +
           "<br><span style='color:#888'>可点旁边的齿轮检查「收藏哪些媒体」设置</span>"
       );
       setTimeout(() => btn.classList.remove("eagle-fail"), 2500);
@@ -897,11 +1210,16 @@
 
   async function doSaveAll(btn, targets, article, extra) {
     btn.classList.add("eagle-busy");
+    btn.title = "正在保存到 Eagle…";
     const total = targets.length;
-    toast("正在保存到 Eagle…（共 " + total + " 项）");
-
     const results = [];   // { index, url, name, item, error }
-    let doneCount = 0;
+    if (!library.loaded) { try { await loadLibraryIndex(); } catch (e) {} }
+    const saveStatus = getStatusInfo(article);
+    const existingStatusKeys = new Set();
+    const claimedStatusKeys = new Set();
+    if (saveStatus && saveStatus.id && library.status.has(saveStatus.id)) {
+      for (const k of library.status.get(saveStatus.id).keys()) existingStatusKeys.add(k);
+    }
 
     /* 第 1 阶段：逐个提交。
        刻意把"提交"和"确认"分开：
@@ -912,9 +1230,8 @@
       const t = targets[i];
       const baseName = (extra && extra.name && total === 1) ? extra.name : buildName(article, t.url);
       const name = applySeq(baseName, i, total);
-      toast("正在提交到 Eagle…（" + (i + 1) + "/" + total + "）\n" + escapeHtml(name.slice(0, 80)));
       try {
-        const r = await submitOne(t.url, name, extra);
+        const r = await submitOne(t.url, name, extra, article);
         if (r && r.started) {
           results.push({ index: i, url: t.url, name, item: null, error: null });
         } else {
@@ -929,25 +1246,21 @@
     const failedSubmit = results.filter((r) => r.error);
     log("提交阶段完成：成功 " + (total - failedSubmit.length) + " / " + total);
 
-    /* 第 2 阶段：逐个确认（Eagle 是异步下载，先回 200） */
-    if (!failedSubmit.length) {
-      toast("已全部提交，正在等 Eagle 下载完成…（共 " + total + " 项）");
-    }
-    let pendingCount = 0;
+    /* 第 2 阶段：逐个确认（Eagle 是异步下载，先回 200）
+       下载完成的提示由 Eagle 自己的通知负责，这里不再自绘进度/成功提示。 */
     for (const r of results) {
       if (r.error) continue;
-      const info = await confirmOne(r.url, r.name);
+      const info = await confirmOne(r.url, r.name, saveStatus, existingStatusKeys, claimedStatusKeys);
       r.item = info.item;
-      if (info.ok) doneCount++;
-      else {
+      if (!info.ok) {
         // 提交是成功的（Eagle 已回 200），只是没在轮询期内确认到。
         // 早期版本在这里直接判失败，导致「明明存进库了却报错」——已修正。
         r.pending = PENDING_MARK;
-        pendingCount++;
       }
     }
 
     btn.classList.remove("eagle-busy");
+    btn.title = BTN_TITLE;
     const okItems = results.filter((r) => r.item).map((r) => r.item);
     const pendingList = results.filter((r) => r.pending);
     const badList = results.filter((r) => !r.item && !r.pending);
@@ -964,29 +1277,24 @@
             : ""),
         10000
       );
-      setTimeout(() => btn.classList.remove("eagle-fail"), 3000);
+      setTimeout(() => { btn.classList.remove("eagle-fail"); syncButton(btn, article); }, 3000);
     } else if (pendingList.length) {
-      // 提交成功但未确认：既不是成功（拿不到条目 id、也无法自动跳转），
-      // 也不是失败（Eagle 已接受，只是还没下载完）。用独立的第三种状态表示。
-      btn.classList.remove("eagle-saved");
+      // Eagle 已接受、只是还没在库里确认到：等它自己的通知/入库完成。
       btn.classList.add("eagle-pending");
-      toast(
-        "<b>已提交给 Eagle</b>（共 " + total + " 项）<br>" +
-          "<span style='color:#e3b341'>其中 " + pendingList.length + " 项仍在下载，尚未出现在库中。</span><br>" +
-          "<span style='color:#888'>下载完成后会自动入库，稍后可在 Eagle 里查看。</span>",
-        12000
-      );
-      setTimeout(() => btn.classList.remove("eagle-pending"), 4000);
+      btn.title = "已提交给 Eagle，正在等待下载完成…";
+      setTimeout(() => { btn.classList.remove("eagle-pending"); syncButton(btn, article); }, 4000);
     } else {
       btn.classList.add("eagle-saved");
-      showSavedToast(okItems, total);
+      if (getCfg("autoOpen") && okItems[0] && okItems[0].id) {
+        setTimeout(() => openEagleItem(okItems[0].id), 700);
+      }
     }
   }
 
   // 只负责"把任务交给 Eagle"，不等下载完成
-  async function submitOne(url, name, extra) {
+  async function submitOne(url, name, extra, article) {
     try {
-      const r = await saveToEagle(url, name, extra);
+      const r = await saveToEagle(url, name, extra, article);
       if (!r || (r.status !== "success" && r.status !== undefined)) {
         return { started: false, error: "Eagle 返回：" + JSON.stringify(r).slice(0, 120) };
       }
@@ -1001,38 +1309,39 @@
   const PENDING_MARK = Symbol("eagle-pending");
 
   // 轮询确认某个媒体是否真的进了库
-  async function confirmOne(url, wantName) {
+  async function confirmOne(url, wantName, statusInfo, existingStatusKeys, claimedStatusKeys) {
     const key = mediaKey(url);
+    function claim(it) {
+      if (!it) return;
+      indexItem(it);
+      if (key) savedIds.add(key);
+      if (statusInfo && statusInfo.id && claimedStatusKeys && statusIdOfUrl(it.url) === statusInfo.id) {
+        claimedStatusKeys.add(itemKeyOf(it, normalizeNameKey(it.name)));
+      }
+    }
     const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
     let found = await findByKeyOrName(key, wantName);
+    if (found) { claim(found); return { ok: true, item: found }; }
     while (!found && Date.now() < deadline) {
       await sleep(CONFIRM_INTERVAL_MS);
+      await refreshLibrary(100);
       found = await findByKeyOrName(key, wantName);
-      if (found) break;
-      libraryLoaded = false;
-      await loadLibraryIndex();
-      found = await findByKeyOrName(key, wantName);
+      if (!found && statusInfo && statusInfo.id) {
+        // Name matching can miss when Eagle sanitizes characters (e.g. "%") out
+        // of the filename. Since every save now carries the tweet permalink,
+        // a newly arrived item under that status id proves completion too.
+        const m = library.status.get(statusInfo.id);
+        if (m) {
+          for (const [k, it] of m) {
+            if ((existingStatusKeys && existingStatusKeys.has(k)) || (claimedStatusKeys && claimedStatusKeys.has(k))) continue;
+            found = it;
+            break;
+          }
+        }
+      }
     }
-    if (found && key) savedIds.add(key);
-    return { ok: !!found, item: found };
-  }
-
-  function showSavedToast(items, total) {
-    const first = items[0];
-    let html = "<b>已保存到 Eagle</b>" + (items.length > 1 ? "（共 " + items.length + " 项）" : "") + "<br>";
-    html += "<span style='color:#bbb'>" + escapeHtml(String((first && first.name) || "").slice(0, 70)) + "</span>";
-    // 整条提示可点即可，不再显示「点这里…」这类提示文字。
-    // 通过给容器打 data-eagle-open，委托里会优先读容器自身的属性。
-    const e = toast(html, 12000);
-    if (first && first.id) {
-      e.setAttribute("data-eagle-open", "1");
-      e.setAttribute("data-item-id", first.id);
-      e.classList.add("eagle-toast-clickable");
-      e.setAttribute("title", "点此在 Eagle 中打开");
-    }
-    if (getCfg("autoOpen") && first && first.id) {
-      setTimeout(() => openEagleItem(first.id), 700);
-    }
+    if (found) claim(found);
+    return { ok: !!found, item: found || null };
   }
 
   function openEagleItem(id) {
@@ -1425,8 +1734,19 @@
     }, 350);
   }
 
+  let tickBusy = false;
+  async function tickLibraryAndButtons() {
+    if (tickBusy) return;
+    tickBusy = true;
+    try {
+      await refreshLibrary(100);
+    } catch (e) {}
+    tickBusy = false;
+    syncAllButtons();
+  }
+
   function boot() {
-    log("脚本已加载 v3.1（视频 + 图片 + 命名模板）");
+    log("脚本已加载 v3.3（提前挂按钮 + 推文链接/注释 + 原生通知 + 收藏状态同步）");
     injectCSS();
     loadLibraryIndex();
     scanScripts();
@@ -1434,7 +1754,15 @@
     scanDomImages();
     injectAll();
     setInterval(() => { scanPerformance(); scanScripts(); scanDomImages(); injectAll(); }, 2500);
-    setInterval(syncAllButtons, 4000);
+    // Poll the newest Eagle items so an official drag-and-drop save (which never
+    // goes through this script) flips the tweet's button to the saved state.
+    setInterval(() => { tickLibraryAndButtons().catch(() => {}); }, 4000);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") tickLibraryAndButtons().catch(() => {});
+    });
+    window.addEventListener("focus", () => {
+      if (Date.now() - library.lastRefresh > 1200) tickLibraryAndButtons().catch(() => {});
+    });
     registerMenu();
   }
 
@@ -1449,7 +1777,8 @@
       GM_registerMenuCommand("📋 打开分类面板并保存这条推文", function () {
         const art = document.querySelector("article");
         if (!art) return;
-        const btn = art.querySelector(".eagle-bar-btn");
+        const w = ownedWrap(art);
+        const btn = w && w.querySelector(".eagle-bar-btn");
         if (btn) btn.click();
         else toast("没找到推文，请先打开一条带媒体（视频/图片）的推文");
       });
@@ -1458,7 +1787,7 @@
         try {
           const arts = Array.from(document.querySelectorAll("article"));
           const rows = arts.map((a, i) => {
-            const txt = (a.querySelector('[data-testid="tweetText"]') || {}).textContent || "";
+            const txt = tweetTextOf(a);
             const vids = Array.from(a.querySelectorAll("video")).map((v) => {
               const poster = v.getAttribute("poster") || "";
               const cur = v.currentSrc || v.getAttribute("src") || "";
@@ -1491,15 +1820,17 @@
               };
             });
             const tg = collectTargets(a);
+            const md = collectMedia(a);
             return {
               序号: i,
-              按钮: a.querySelector(".eagle-bar-btn") ? "有" : "无",
+              按钮: ownedWrap(a) ? "有" : "无",
               文字: txt.replace(/\s+/g, " ").slice(0, 40),
               video数: vids.length,
               videos: vids,
               图片数: imgs.length,
               图片: imgs,
               将收藏: tg.map((x) => x.type + ":" + String(x.url).slice(0, 90)),
+              待解析视频: md.pending,
             };
           }).filter((r) => r.video数 || r.图片数 || r.将收藏.length);
 
@@ -1539,11 +1870,27 @@
     videos: () => Array.from(mediaIdToUrl.entries()),
     images: () => Array.from(imageUrlSet),
     targets: (a) => collectTargets(a || document.querySelector("article")),
+    media: (a) => collectMedia(a || document.querySelector("article")),
+    statusInfo: (a) => getStatusInfo(a || document.querySelector("article")),
+    meta: (a, u) => metaForArticle(a || document.querySelector("article"), u || ""),
     toOriginalImage,
     idOf: mediaIdOf,
     rescan: () => { scanScripts(); scanPerformance(); scanDomImages(); injectAll(); },
-    save: (u, extra) => saveToEagle(u, buildName(document.querySelector("article"), u), extra),
-    saved: () => Array.from(libraryIndex),
+    save: (u, extra) => {
+      const a = document.querySelector("article");
+      return saveToEagle(u, buildName(a, u), extra, a);
+    },
+    saved: () => Array.from(library.items.values()),
+    libraryStats: () => ({
+      loaded: library.loaded,
+      items: library.items.size,
+      mediaKeys: library.mediaItems.size,
+      names: library.nameItems.size,
+      statuses: library.status.size,
+      lastRefresh: library.lastRefresh,
+    }),
+    refreshLibrary: (limit) => refreshLibrary(limit || 100),
+    tick: () => tickLibraryAndButtons(),
     setAsk: (v) => setCfg("askCategory", !!v),
     getAsk: () => getCfg("askCategory"),
     cfg: () => Object.fromEntries(Object.keys(DEFAULTS).map((k) => [k, getCfg(k)])),
@@ -1553,7 +1900,14 @@
       if (ms) CONFIRM_TIMEOUT_MS = ms;
       if (intervalMs) CONFIRM_INTERVAL_MS = intervalMs;
     },
-    reloadLibrary: () => { libraryLoaded = false; libraryIndex.clear(); return loadLibraryIndex(); },
+    reloadLibrary: () => {
+      library.loaded = false;
+      library.items.clear();
+      library.mediaItems.clear();
+      library.nameItems.clear();
+      library.status.clear();
+      return loadLibraryIndex();
+    },
     // 诊断：一次性打印关键状态，用于排查"面板没出现""按钮没出现"
     diag: () => {
       const articles = Array.from(document.querySelectorAll("article"));
@@ -1589,6 +1943,12 @@
         articles: articles.length,
         articlesWithMedia: withMedia.length,
         barWraps: document.querySelectorAll(".eagle-bar-wrap").length,
+        waitingButtons: document.querySelectorAll(".eagle-bar-btn.eagle-waiting").length,
+        savedButtons: document.querySelectorAll(".eagle-bar-btn.eagle-saved").length,
+        library: {
+          loaded: library.loaded, items: library.items.size, statuses: library.status.size,
+          names: library.nameItems.size, mediaKeys: library.mediaItems.size,
+        },
         gearFound: !!gear,
         gear: gearInfo,
         panelOpen: !!mask,

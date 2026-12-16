@@ -11,6 +11,8 @@
 //
 // 依赖：本机已安装 Eagle for Edge 扩展（Chrome/Edge 商店版）
 // 运行：node patch-edge-extension.js
+// 也可指定官方扩展目录作为输入（例如从 Edge 商店 CRX 解包出来的目录）：
+//   node patch-edge-extension.js <unpacked-extension-dir>
 //
 // 许可：MIT
 
@@ -31,6 +33,11 @@ const EDGE_ROOTS = [
 ];
 
 function findInstalledExtension() {
+  // Optional explicit source dir (e.g. official CRX unpacked from the Edge store).
+  const explicit = process.argv[2] || process.env.EAGLE_EXT_SRC || "";
+  if (explicit) {
+    return fs.existsSync(path.join(explicit, "manifest.json")) ? path.resolve(explicit) : null;
+  }
   for (const root of EDGE_ROOTS) {
     if (!root || !fs.existsSync(root)) continue;
     for (const profile of fs.readdirSync(root)) {
@@ -40,7 +47,7 @@ function findInstalledExtension() {
       const versions = fs
         .readdirSync(extDir)
         .filter((v) => fs.statSync(path.join(extDir, v)).isDirectory())
-        .sort()
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }))
         .reverse();
       if (versions.length) return path.join(extDir, versions[0]);
     }
@@ -152,10 +159,12 @@ function main() {
     ],
   ]);
 
-  // —— popup.html：插入开关行 ——
+  // —— popup.html：插入开关行（与 download-via-browser 所在 panel-row 同级）——
   {
     const p = path.join(OUT, "popup/popup.html");
-    let t = fs.readFileSync(p, "utf8");
+    const raw = fs.readFileSync(p, "utf8");
+    const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+    const t = raw;
     if (t.includes("toggleDragToOriginal()")) {
       report.push("-- popup.html 已含开关，跳过");
     } else {
@@ -164,27 +173,41 @@ function main() {
       if (idx < 0) {
         report.push("!! popup.html 未找到锚点");
       } else {
-        const closeTag = "</div>\n\t\t\t\t\t\t\t\t</div>";
-        const close = t.indexOf(closeTag, idx);
-        const cut = close >= 0 ? close + closeTag.length : -1;
-        const row = `
-							<div class="panel-row with-description">
-								<div class="panel">
-									<label for="drag-to-original">{{ 'settings.drag-to-original' | i18n }}</label>
-									<label class="switch">
-										<input type="checkbox" ng-checked="preference.dragToOriginal" ng-click="toggleDragToOriginal()" />
-										<span class="slider"></span>
-									</label>
-								</div>
-								<div class="description" ng-bind-html="'settings.drag-to-original-description' | i18n"></div>
-							</div>`;
-        if (cut > 0) {
-          t = t.slice(0, cut) + row + t.slice(cut);
-          report.push("OK  popup.html :: 已插入开关行");
-        } else {
-          report.push("!! popup.html 找不到插入点结尾");
+        // The store build ships CRLF; normalize before line-based insertion.
+        const lines = raw.split(/\r?\n/);
+        const anchorIdx = lines.findIndex((l) => l.includes("settings.eagle-version-not-support-download-via-browser"));
+        // The alert block is nested one level deeper than its enclosing panel-row.
+        // First closing </div> after the anchor closes the alert; the next one closes the row.
+        let alertEnd = -1;
+        for (let i = anchorIdx + 1; i < lines.length; i++) {
+          if (lines[i].trim() === "</div>") { alertEnd = i; break; }
         }
-        fs.writeFileSync(p, t, "utf8");
+        let rowEnd = -1;
+        if (alertEnd >= 0) {
+          for (let i = alertEnd + 1; i < lines.length; i++) {
+            if (lines[i].trim() === "</div>") { rowEnd = i; break; }
+          }
+        }
+        if (rowEnd < 0) {
+          report.push("!! popup.html 找不到 panel-row 结尾");
+        } else {
+          const base = "\t".repeat(lines[rowEnd].match(/^\t*/)[0].length);
+          const row = [
+            `${base}<div class="panel-row with-description">`,
+            `${base}\t<div class="panel">`,
+            `${base}\t\t<label for="drag-to-original">{{ 'settings.drag-to-original' | i18n }}</label>`,
+            `${base}\t\t<label class="switch">`,
+            `${base}\t\t\t<input type="checkbox" ng-checked="preference.dragToOriginal" ng-click="toggleDragToOriginal()" />`,
+            `${base}\t\t\t<span class="slider"></span>`,
+            `${base}\t\t</label>`,
+            `${base}\t</div>`,
+            `${base}\t<div class="description" ng-bind-html="'settings.drag-to-original-description' | i18n"></div>`,
+            `${base}</div>`,
+          ];
+          lines.splice(rowEnd + 1, 0, ...row);
+          fs.writeFileSync(p, lines.join(eol), "utf8");
+          report.push("OK  popup.html :: 已插入开关行（与原 download-via-browser 同级）");
+        }
       }
     }
   }
@@ -222,15 +245,17 @@ function main() {
   }
 
   // —— manifest：去掉商店的 key 与 update_url（否则加载解压缩扩展会报错 / ID 冲突）——
+  // Parse/rewrite as JSON instead of line filtering: in 3.1.30 update_url is the last
+  // property, so removing its line as text leaves a trailing comma and invalid JSON.
   {
     const p = path.join(OUT, "manifest.json");
-    const raw = fs.readFileSync(p, "utf8");
-    const kept = raw.split(/\r?\n/).filter((ln) => {
-      const s = ln.trim();
-      return !s.startsWith('"key"') && !s.startsWith('"update_url"');
-    });
-    fs.writeFileSync(p, kept.join("\n"), "utf8");
-    report.push("OK  manifest.json :: 已移除 key 与 update_url");
+    const m = JSON.parse(fs.readFileSync(p, "utf8"));
+    const removed = [];
+    for (const k of ["key", "update_url"]) {
+      if (k in m) { delete m[k]; removed.push(k); }
+    }
+    fs.writeFileSync(p, JSON.stringify(m, null, 2) + "\n", "utf8");
+    report.push(`OK  manifest.json :: 已移除 ${removed.length ? removed.join(" 与 ") : "（无需移除）"}`);
   }
 
   // —— 校验 ——

@@ -114,51 +114,55 @@ patch("popup/js/controllers/preference.js", [
   ],
 ]);
 
-// popup.html：在 download-via-browser 整个区块之后插入新开关行
+// popup.html：在 download-via-browser 所在 panel-row 之后插入新开关行（同级）
 {
   const p = path.join(OUT, "popup/popup.html");
-  let t = fs.readFileSync(p, "utf8");
-  const anchor = 'ng-bind-html="\'settings.eagle-version-not-support-download-via-browser\' | i18n"';
-  const idx = t.indexOf(anchor);
-  if (idx < 0) {
-    report.push("!! popup.html 未找到插入锚点");
+  const raw = fs.readFileSync(p, "utf8");
+  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+  if (raw.includes("toggleDragToOriginal()")) {
+    report.push("-- popup.html 已含开关，跳过");
   } else {
-    // 找到该 alert 区块的结束 </div></div>
-    const close = t.indexOf("</div>\n\t\t\t\t\t\t\t\t</div>", idx);
-    const cut = close >= 0 ? close + "</div>\n\t\t\t\t\t\t\t\t</div>".length : -1;
-    if (cut < 0) {
-      report.push("!! popup.html 找不到 alert 区块结尾，改用简单插入");
-      const ins = t.indexOf("</div>", t.indexOf("</div>", idx) + 6);
-      const row = `
-							<div class="panel-row with-description">
-								<div class="panel">
-									<label for="drag-to-original">{{ 'settings.drag-to-original' | i18n }}</label>
-									<label class="switch">
-										<input type="checkbox" ng-checked="preference.dragToOriginal" ng-click="toggleDragToOriginal()" />
-										<span class="slider"></span>
-									</label>
-								</div>
-								<div class="description" ng-bind-html="'settings.drag-to-original-description' | i18n"></div>
-							</div>`;
-      t = t.slice(0, ins + 6) + row + t.slice(ins + 6);
-      report.push("OK  popup.html :: 已插入开关行（简单方式）");
+    // The upstream 3.1.19 XPI stores popup.html with CRLF; normalize before line-based insertion.
+    const lines = raw.split(/\r?\n/);
+    const anchorIdx = lines.findIndex((l) => l.includes("settings.eagle-version-not-support-download-via-browser"));
+    if (anchorIdx < 0) {
+      report.push("!! popup.html 未找到插入锚点");
     } else {
-      const row = `
-							<div class="panel-row with-description">
-								<div class="panel">
-									<label for="drag-to-original">{{ 'settings.drag-to-original' | i18n }}</label>
-									<label class="switch">
-										<input type="checkbox" ng-checked="preference.dragToOriginal" ng-click="toggleDragToOriginal()" />
-										<span class="slider"></span>
-									</label>
-								</div>
-								<div class="description" ng-bind-html="'settings.drag-to-original-description' | i18n"></div>
-							</div>`;
-      t = t.slice(0, cut) + row + t.slice(cut);
-      report.push("OK  popup.html :: 已插入开关行");
+      // The alert block is nested one level deeper than its enclosing panel-row.
+      // First closing </div> after the anchor closes the alert; the next one closes the row.
+      let alertEnd = -1;
+      for (let i = anchorIdx + 1; i < lines.length; i++) {
+        if (lines[i].trim() === "</div>") { alertEnd = i; break; }
+      }
+      let rowEnd = -1;
+      if (alertEnd >= 0) {
+        for (let i = alertEnd + 1; i < lines.length; i++) {
+          if (lines[i].trim() === "</div>") { rowEnd = i; break; }
+        }
+      }
+      if (rowEnd < 0) {
+        report.push("!! popup.html 找不到 panel-row 结尾");
+      } else {
+        const base = "\t".repeat(lines[rowEnd].match(/^\t*/)[0].length);
+        const row = [
+          `${base}<div class="panel-row with-description">`,
+          `${base}\t<div class="panel">`,
+          `${base}\t\t<label for="drag-to-original">{{ 'settings.drag-to-original' | i18n }}</label>`,
+          `${base}\t\t<label class="switch">`,
+          `${base}\t\t\t<input type="checkbox" ng-checked="preference.dragToOriginal" ng-click="toggleDragToOriginal()" />`,
+          `${base}\t\t\t<span class="slider"></span>`,
+          `${base}\t\t</label>`,
+          `${base}\t</div>`,
+          `${base}\t<div class="description" ng-bind-html="'settings.drag-to-original-description' | i18n"></div>`,
+          `${base}</div>`,
+        ];
+        lines.splice(rowEnd + 1, 0, ...row);
+        const outText = lines.join(eol);
+        fs.writeFileSync(p, outText, "utf8");
+        report.push("OK  popup.html :: 已插入开关行（与原 download-via-browser 同级）");
+        report.push(`    popup.html: ${outText.length} 字节`);
+      }
     }
-    fs.writeFileSync(p, t, "utf8");
-    report.push(`    popup.html: ${t.length} 字节`);
   }
 }
 

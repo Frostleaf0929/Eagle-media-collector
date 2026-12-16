@@ -32,7 +32,10 @@
 
 - **多个文件自动加序号**：`名字-01`、`名字-02`，不会互相覆盖
 - **可选分类面板**：保存前选文件夹、加标签、写注释
-- **已收藏过的会变绿色**，避免重复收藏
+- **推文链接与注释一并保存**：Eagle 里的链接是这条推文自己的永久链接（不是当前首页地址），推文正文直接写入注释
+- **使用 Eagle 原生通知**：点击后由 Eagle 自己弹出下载通知，不再由脚本在页面里自绘提示
+- **已收藏过的会变绿色**：不仅认本脚本保存的，也会识别官方 Eagle 扩展拖拽保存的条目（每 4 秒增量同步 Eagle 库）
+- **按钮提前就位**：推文里有媒体就先把按钮挂出来；视频地址还没抓到时的等待态会自动就绪，GIF 直接从封面推出 mp4 地址
 - **保存成功后可直接跳转到 Eagle 对应条目**
 
 ### 安装
@@ -273,7 +276,7 @@ dl_lang_code = DetectLanguage.detect_code(ft[0...1000])   # 只看前 1000 字�
 ## 已知限制
 
 - 只支持 X / Twitter（包括 fixupx / fxtwitter / vxtwitter 这类镜像站）
-- **视频需要先播放过一次**才能拿到文件地址（X 用的是 MSE 流，地址出现在网络层）
+- **普通视频（非 GIF）**在个别情况下仍要先点一下播放，等网络层吐出 mp4 地址后按钮才会从等待态变为可收藏；GIF 已不需要
 - 引用推文里的媒体默认**不收藏**（设置面板里可以打开）
 - HLS / m3u8 分片流会被跳过，避免存进坏文件
 - 作者无法在部分网络环境下访问 `greasyfork.org`，如遇安装问题请用 GitHub Raw 链接
@@ -340,4 +343,3 @@ MIT，见 [LICENSE](LICENSE)。
 - [Eagle](https://eagle.cool/) —— 本项目的目标应用
 - [DSH（DeepSeek Harness）](https://github.com/deepseek-ai) —— 本项目主要开发者
 - 参考了 [Twitter Media Downloader](https://greasyfork.org/en/scripts/423001-twitter-media-downloader) 的控制面板思路
-
