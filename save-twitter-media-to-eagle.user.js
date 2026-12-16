@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.6.0
+// @version      3.6.1
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -267,10 +267,12 @@
         const n = e && e.name;
         if (!n || seenPerf.has(n)) continue;
         if (/\.mp4(\?|$)/i.test(n)) {
+          if (seenPerf.size > 4000) seenPerf.clear();
           seenPerf.add(n);
           const id = mediaIdOf(n);
           if (id) offerVideo(id, n);
         } else if (/pbs\.twimg\.com\/(media|card_img|amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb)\//.test(n)) {
+          if (seenPerf.size > 4000) seenPerf.clear();
           seenPerf.add(n);
           offerImage(n);
         }
@@ -2318,22 +2320,43 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     syncAllButtons();
   }
 
-  function boot() {
-    log("脚本已加载 v3.6.0");
-    injectCSS();
-    loadLibraryIndex();
-    scanScripts();
+  let scanTimer = null;
+  let scanObserver = null;
+
+  function runMediaScan() {
+    if (document.hidden) return;
     scanPerformance();
+    scanScripts();
     scanDomImages();
     injectAll();
+  }
+
+  function scheduleMediaScan(delay) {
+    if (document.hidden || scanTimer) return;
+    scanTimer = setTimeout(() => {
+      scanTimer = null;
+      runMediaScan();
+    }, delay == null ? 180 : delay);
+  }
+
+  function boot() {
+    log("脚本已加载 v3.6.1");
+    injectCSS();
+    loadLibraryIndex();
+    runMediaScan();
+    // X mutates the timeline continuously. Coalesce mutations into at most one
+    // scan per 180ms; keep a low-frequency fallback for late resource entries.
+    try {
+      scanObserver = new MutationObserver(() => scheduleMediaScan(180));
+      scanObserver.observe(document.documentElement, { childList: true, subtree: true });
+    } catch (e) {}
     setInterval(() => {
-      if (document.hidden) return;
-      scanPerformance(); scanScripts(); scanDomImages(); injectAll();
-    }, 2500);
+      runMediaScan();
+    }, 12000);
     // Poll the newest Eagle items so an official drag-and-drop save (which never
     // goes through this script) flips the tweet's button to the saved state.
     setInterval(() => {
-      if (document.hidden) return;
+      if (document.hidden || !document.querySelector(".eagle-bar-wrap")) return;
       tickLibraryAndButtons().catch(() => {});
     }, 4000);
     let resizeTimer = null;
@@ -2346,6 +2369,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
+        runMediaScan();
         refreshOwnedMetrics();
         tickLibraryAndButtons().catch(() => {});
       }
