@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.5.1
+// @version      3.6.0
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -334,7 +334,35 @@
     return !!(root && other && root !== other);
   }
 
-  // 是否要处理引用推文里的媒体（视频和图片都遵守这个开关）
+  function isNestedPostRoot(root) {
+    try {
+      let n = root && root.parentElement;
+      while (n) {
+        if (n.tagName === "ARTICLE" || (n.getAttribute && n.getAttribute("role") === "article")) return true;
+        n = n.parentElement;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function collectPostArticles() {
+    const byRoot = new Map();
+    try {
+      for (const el of document.querySelectorAll('article, [role="article"]')) {
+        const root = postRoot(el);
+        if (!root || byRoot.has(root)) continue;
+        byRoot.set(root, root.tagName === "ARTICLE" ? root : (root.querySelector("article") || root));
+      }
+    } catch (e) {}
+    const out = [];
+    for (const [root, art] of byRoot) {
+      if (isNestedPostRoot(root) && !quoteAllowed()) continue;
+      out.push(art);
+    }
+    return out;
+  }
+
+  // 是否允许引用帖以自己的独立操作栏显示保存按钮；主帖永远不携带引用媒体
   function quoteAllowed() {
     return !!getCfg("catchQuoteImage");
   }
@@ -468,10 +496,9 @@
 
   function imagesIn(article) {
     const out = [];
-    const allowQuote = quoteAllowed();
     try {
       for (const img of article.querySelectorAll('img[src*="pbs.twimg.com/media/"], img[src*="pbs.twimg.com/card_img/"]')) {
-        if (!allowQuote && isInQuotedTweet(img, article)) continue;
+        if (isInQuotedTweet(img, article)) continue;
         const orig = toOriginalImage(img.getAttribute("src") || img.currentSrc || "");
         if (orig) out.push(orig);
       }
@@ -488,12 +515,11 @@
     let pending = 0;
     if (!article) return { targets: targets, pending: 0, hasMedia: false };
     if (getCfg("catchVideo")) {
-      const allowQuote = quoteAllowed();
       const unresolvedKeys = new Set();
       try {
         let idx = 0;
         for (const v of article.querySelectorAll("video")) {
-          if (!allowQuote && isInQuotedTweet(v, article)) continue;
+          if (isInQuotedTweet(v, article)) continue;
           const url = videoUrlOf(v);
           if (url) {
             targets.push({ type: "video", url: url });
@@ -702,7 +728,7 @@
       const mid = (function () {
         try {
           for (const v of article ? article.querySelectorAll("video") : []) {
-            if (!quoteAllowed() && isInQuotedTweet(v, article)) continue;
+            if (isInQuotedTweet(v, article)) continue;
             const id = mediaIdOf(v.getAttribute("poster") || "") || mediaIdOf(v.getAttribute("src") || "");
             if (id) return id;
           }
@@ -1376,12 +1402,10 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       while (sib) {
         if (!sib.matches(".eagle-bar-wrap")) {
           const ctrl = sib.matches("button,a") ? sib : (sib.querySelector("button,a") || sib);
-          if (!(ctrl.textContent || "").trim()) {
-            const pr = glyphClientRect(ctrl, false);
-            if (pr && pr.width > 0) {
-              const gap = sr.left - pr.right;
-              if (gap > -4 && gap < 48) return gap;
-            }
+          const pr = glyphClientRect(ctrl, false);
+          if (pr && pr.width > 0) {
+            const gap = sr.left - pr.right;
+            if (gap > -4 && gap < 48) return gap;
           }
         }
         sib = sib.previousElementSibling;
@@ -1448,6 +1472,8 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   function applyButtonMetrics(wrap, m) {
     if (!wrap || !m) return;
     wrap.style.removeProperty("margin-left");
+    wrap.style.removeProperty("width");
+    wrap.style.removeProperty("--eagle-run-width");
     const second = wrap.querySelectorAll(".eagle-bar-btn")[1];
     if (second) second.style.removeProperty("margin-left");
     if (m.slotW > 0) wrap.style.setProperty("--eagle-slot-w", m.slotW + "px");
@@ -1458,45 +1484,72 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     if (m.runWidth > 0) wrap.style.setProperty("--eagle-run-width", m.runWidth + "px");
   }
 
-  function alignButtonSeam(wrap, shareRef, pitch) {
-    if (!wrap || !shareRef || !(pitch > 0)) return;
-    try {
-      const first = wrap.querySelector(".eagle-bar-btn");
-      if (!first) return;
-      const sr = shareRef.getBoundingClientRect();
-      const fr = first.getBoundingClientRect();
-      if (sr.width <= 0 || fr.width <= 0) return;
-      const actual = (fr.left + fr.width / 2) - (sr.left + sr.width / 2);
-      const seam = Math.round((pitch - actual) * 100) / 100;
-      if (Math.abs(seam) > 0.05 && Math.abs(seam) < 48) wrap.style.marginLeft = seam + "px";
-    } catch (e) {}
-  }
-
   // Optical spacing: X's own icons have different transparent margins inside
   // their 24x24 viewBoxes, so equal DOM boxes do not mean equal visible gaps.
-  // Match the measured edge-to-edge gap of the two native icons beside us.
+  // Calibrate from a clean baseline each time, then size the wrapper to the
+  // actual occupied child width and re-measure after each layout mutation.
   function alignButtonSpacing(wrap, shareRef, point, m) {
     try {
       const buttons = wrap.querySelectorAll(".eagle-bar-btn");
       const first = buttons[0], second = buttons[1];
-      const sr = glyphClientRect(shareRef, false);
-      const fr = glyphClientRect(first, false);
-      if (m.nativeGap > 0 && sr && fr && fr.width > 0) {
-        const adjust = m.nativeGap - (fr.left - sr.right);
-        const cur = parseFloat(wrap.style.marginLeft) || 0;
-        if (Math.abs(adjust) > 0.03 && Math.abs(adjust) < 24) wrap.style.marginLeft = (cur + adjust) + "px";
-        const f2 = glyphClientRect(first, false);
-        const s2 = glyphClientRect(second);
-        if (f2 && s2 && s2.width > 0) {
-          const adjust2 = m.nativeGap - (s2.left - f2.right);
-          const cur2 = parseFloat(getComputedStyle(second).marginLeft) || 0;
-          if (Math.abs(adjust2) > 0.03 && Math.abs(adjust2) < 24) second.style.marginLeft = (cur2 + adjust2) + "px";
+      if (!first || !second) return;
+      wrap.style.removeProperty("margin-left");
+      second.style.removeProperty("margin-left");
+      wrap.style.removeProperty("width");
+      wrap.style.removeProperty("--eagle-run-width");
+      const clampDelta = (d) => Math.max(-24, Math.min(24, d));
+      for (let iter = 0; iter < 8; iter++) {
+        const sr = glyphClientRect(shareRef, false);
+        const fr = glyphClientRect(first, false);
+        const s2 = glyphClientRect(second, false);
+        if (!sr || !fr || !s2 || !(sr.width > 0 && fr.width > 0 && s2.width > 0)) break;
+        const ng = findNativeVisualGap(shareRef, point) || m.nativeGap;
+        let err1, err2;
+        if (ng > 0) {
+          err1 = ng - (fr.left - sr.right);
+          err2 = ng - (s2.left - fr.right);
+        } else {
+          const shareC = sr.left + sr.width / 2, eC = fr.left + fr.width / 2, sC = s2.left + s2.width / 2;
+          err1 = m.pitch - (eC - shareC);
+          err2 = m.pitch - (sC - eC);
         }
-      } else {
-        alignButtonSeam(wrap, shareRef, m.pitch);
+        const curWrapM = parseFloat(wrap.style.marginLeft) || 0;
+        const curSecondM = parseFloat(getComputedStyle(second).marginLeft) || 0;
+        if (Math.abs(err1) > 0.005) wrap.style.marginLeft = (curWrapM + clampDelta(err1)) + "px";
+        if (Math.abs(err2) > 0.005) second.style.marginLeft = (curSecondM + clampDelta(err2)) + "px";
+        const wr = wrap.getBoundingClientRect();
+        const r1 = first.getBoundingClientRect();
+        const r2 = second.getBoundingClientRect();
+        const occupied = Math.max(r1.right, r2.right) - Math.min(wr.left, r1.left);
+        if (occupied > 0) {
+          wrap.style.width = occupied + "px";
+          wrap.style.setProperty("--eagle-run-width", occupied + "px");
+        }
+        // Re-measure after the width/margin mutation; parent flex distribution
+        // (space-between, gap) may have moved the native Share as well.
+        const srN = glyphClientRect(shareRef, false);
+        const frN = glyphClientRect(first, false);
+        const sN = glyphClientRect(second, false);
+        if (!srN || !frN || !sN) break;
+        const ngN = findNativeVisualGap(shareRef, point) || ng;
+        const e1 = ngN > 0
+          ? ngN - (frN.left - srN.right)
+          : m.pitch - ((frN.left + frN.width / 2) - (srN.left + srN.width / 2));
+        const e2 = ngN > 0
+          ? ngN - (sN.left - frN.right)
+          : m.pitch - ((sN.left + sN.width / 2) - (frN.left + frN.width / 2));
+        if (Math.max(Math.abs(e1), Math.abs(e2)) < 0.05) break;
+      }
+      const wr = wrap.getBoundingClientRect();
+      const r1 = first.getBoundingClientRect();
+      const r2 = second.getBoundingClientRect();
+      const occupied = Math.max(r1.right, r2.right) - Math.min(wr.left, r1.left);
+      if (occupied > 0) {
+        wrap.style.width = occupied + "px";
+        wrap.style.setProperty("--eagle-run-width", occupied + "px");
       }
     } catch (e) {
-      alignButtonSeam(wrap, shareRef, m.pitch);
+      // keep native layout if geometry is temporarily unavailable
     }
   }
 
@@ -1558,6 +1611,11 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     let articles = [];
     try { articles = Array.from(document.querySelectorAll("article")); } catch (e) { return; }
     for (const art of articles) {
+      if (isNestedPostRoot(postRoot(art)) && !quoteAllowed()) {
+        const stale = ownedWrap(art);
+        if (stale) stale.remove();
+        continue;
+      }
       const wrap = ownedWrap(art);
       if (!wrap) continue;
       syncButton(wrap.querySelector(".eagle-bar-btn"), art);
@@ -1566,8 +1624,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   function injectAll() {
     injectCSS();
-    let articles = [];
-    try { articles = Array.from(document.querySelectorAll("article")); } catch (e) { return; }
+    const articles = collectPostArticles();
     for (const art of articles) {
       if (ownedWrap(art)) continue;
       // Show the button as soon as the tweet HAS media (even if the video's mp4
@@ -1970,7 +2027,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     /* 卡片 3：行为 */
     const card3 = el("div", "eagle-card");
     card3.appendChild(rowSwitch("保存前选择文件夹", "点击后先选文件夹、标签和备注。", getCfg("askCategory"), (v) => setCfg("askCategory", v)));
-    card3.appendChild(rowSwitch("收藏引用帖子中的媒体", "同时保存引用帖里的视频和图片。", getCfg("catchQuoteImage"), (v) => {
+    card3.appendChild(rowSwitch("引用帖可单独保存", "开启后，引用帖有自己的操作栏时可单独显示保存按钮；主帖不会携带引用媒体。", getCfg("catchQuoteImage"), (v) => {
       setCfg("catchQuoteImage", v);
       scheduleSync();
       updatePreview();
@@ -2262,7 +2319,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function boot() {
-    log("脚本已加载 v3.5.1");
+    log("脚本已加载 v3.6.0");
     injectCSS();
     loadLibraryIndex();
     scanScripts();
