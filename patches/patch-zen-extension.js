@@ -1,24 +1,25 @@
-// 给 Zen(Firefox) 版 Eagle 扩展打「拖拽取原图」补丁
+// Patch Eagle's Zen/Firefox extension to add drag-to-original-image support.
 //
-// 背景：
-//   Edge 版（基于 3.1.26 / MV3）已经打好并验证通过。
-//   Zen 版是 3.1.19 / MV2，文件内容与 Edge 版有差异（版本不同、变量名不同），
-//   所以不能直接复制文件，必须在 Zen 版自己的文件上做等价替换。
+// Edge 3.1.26/MV3 is verified; Zen 3.1.19/MV2 differs in version and variable
+// names, so apply equivalent replacements to Zen's own files rather than
+// copying the Edge build.
+
 //
-// 本脚本只操作工作区里的副本，**不碰 Zen 安装目录里的原文件**。
+// This script touches only workspace copies, never the original Zen install.
 //
-// 运行：node patch-zen-extension.js
+// Run: node patch-zen-extension.js
 //
-// 许可：MIT
+// License: MIT
 
 const fs = require("fs");
 const path = require("path");
 
 const WS = __dirname;
-// 输入：从 Zen 安装目录解出来的 Eagle for Firefox 扩展（获取方法见 README）
-// 把 %APPDATA%\zen\Profiles\<配置>\extensions\{228a49ed-...}.xpi 解压到 zen-eagle-ext
+// Input: unpack Eagle for Firefox from the Zen profile into zen-eagle-ext.
+// Unzip %APPDATA%/zen/Profiles/<profile>/extensions/{228a49ed-...}.xpi there.
 const ZEN = path.join(WS, "zen-eagle-ext");
-const OUT = path.join(WS, "zen-eagle-original-drag");       // 输出：打好补丁的 Firefox 版
+const FINAL_OUT = path.join(WS, "zen-eagle-original-drag");       // final patched Firefox output
+const OUT = FINAL_OUT + "-staging";                              // staging first; promote only after validation
 
 function rmrf(p) { if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true }); }
 function copyDir(src, dst) {
@@ -52,7 +53,7 @@ rmrf(OUT);
 copyDir(ZEN, OUT);
 for (const f of ["META-INF"]) rmrf(path.join(OUT, f));
 
-/* ============ 2) url-enlarger.js：新增 enlargeToOriginal / #rewriteSync / #overrides ============ */
+/* 2) url-enlarger.js: add enlargeToOriginal / #rewriteSync / #overrides. */
 console.log("2) 打补丁：url-enlarger.js");
 patch("js/lib/api/url-enlarger.js", [
   [
@@ -62,7 +63,7 @@ patch("js/lib/api/url-enlarger.js", [
   ],
 ]);
 
-/* ============ 3) preference.js：新增 dragToOriginal ============ */
+/* 3) preference.js: add dragToOriginal. */
 console.log("3) 打补丁：preference.js");
 patch("js/lib/api/preference.js", [
   [
@@ -77,7 +78,7 @@ patch("js/lib/api/preference.js", [
   ],
 ]);
 
-/* ============ 4) content.js：开关开启时走 enlargeToOriginal ============ */
+/* 4) content.js: route enabled drags through enlargeToOriginal. */
 console.log("4) 打补丁：content.js");
 patch("js/content.js", [
   [
@@ -92,9 +93,9 @@ patch("js/content.js", [
   ],
 ]);
 
-/* ============ 5) element-inspector.js：开关开启时不生成 base64 ============ */
-// 注意：Firefox 版这里的变量名是 a.src / a.base64（Edge 版是 l.src / l.base64），
-// 所以必须按 Zen 版自己的写法替换。
+/* 5) element-inspector.js: skip base64 generation when enabled. */
+// Zen uses a.src / a.base64 here; Edge uses l.src / l.base64.
+// Match Zen's own variable names.
 console.log("5) 打补丁：element-inspector.js");
 patch("js/lib/api/element-inspector.js", [
   [
@@ -104,7 +105,7 @@ patch("js/lib/api/element-inspector.js", [
   ],
 ]);
 
-/* ============ 6) popup：新增开关 ============ */
+/* 6) popup: add the toggle. */
 console.log("6) 打补丁：popup.html + 控制器");
 patch("popup/js/controllers/preference.js", [
   [
@@ -114,55 +115,59 @@ patch("popup/js/controllers/preference.js", [
   ],
 ]);
 
-// popup.html：在 download-via-browser 整个区块之后插入新开关行
+// popup.html: insert the toggle row beside download-via-browser.
 {
   const p = path.join(OUT, "popup/popup.html");
-  let t = fs.readFileSync(p, "utf8");
-  const anchor = 'ng-bind-html="\'settings.eagle-version-not-support-download-via-browser\' | i18n"';
-  const idx = t.indexOf(anchor);
-  if (idx < 0) {
-    report.push("!! popup.html 未找到插入锚点");
+  const raw = fs.readFileSync(p, "utf8");
+  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+  if (raw.includes("toggleDragToOriginal()")) {
+    report.push("-- popup.html 已含开关，跳过");
   } else {
-    // 找到该 alert 区块的结束 </div></div>
-    const close = t.indexOf("</div>\n\t\t\t\t\t\t\t\t</div>", idx);
-    const cut = close >= 0 ? close + "</div>\n\t\t\t\t\t\t\t\t</div>".length : -1;
-    if (cut < 0) {
-      report.push("!! popup.html 找不到 alert 区块结尾，改用简单插入");
-      const ins = t.indexOf("</div>", t.indexOf("</div>", idx) + 6);
-      const row = `
-							<div class="panel-row with-description">
-								<div class="panel">
-									<label for="drag-to-original">{{ 'settings.drag-to-original' | i18n }}</label>
-									<label class="switch">
-										<input type="checkbox" ng-checked="preference.dragToOriginal" ng-click="toggleDragToOriginal()" />
-										<span class="slider"></span>
-									</label>
-								</div>
-								<div class="description" ng-bind-html="'settings.drag-to-original-description' | i18n"></div>
-							</div>`;
-      t = t.slice(0, ins + 6) + row + t.slice(ins + 6);
-      report.push("OK  popup.html :: 已插入开关行（简单方式）");
+    // The upstream 3.1.19 XPI stores popup.html with CRLF; normalize before line-based insertion.
+    const lines = raw.split(/\r?\n/);
+    const anchorIdx = lines.findIndex((l) => l.includes("settings.eagle-version-not-support-download-via-browser"));
+    if (anchorIdx < 0) {
+      report.push("!! popup.html 未找到插入锚点");
     } else {
-      const row = `
-							<div class="panel-row with-description">
-								<div class="panel">
-									<label for="drag-to-original">{{ 'settings.drag-to-original' | i18n }}</label>
-									<label class="switch">
-										<input type="checkbox" ng-checked="preference.dragToOriginal" ng-click="toggleDragToOriginal()" />
-										<span class="slider"></span>
-									</label>
-								</div>
-								<div class="description" ng-bind-html="'settings.drag-to-original-description' | i18n"></div>
-							</div>`;
-      t = t.slice(0, cut) + row + t.slice(cut);
-      report.push("OK  popup.html :: 已插入开关行");
+      // The alert block is nested one level deeper than its enclosing panel-row.
+      // First closing </div> after the anchor closes the alert; the next one closes the row.
+      let alertEnd = -1;
+      for (let i = anchorIdx + 1; i < lines.length; i++) {
+        if (lines[i].trim() === "</div>") { alertEnd = i; break; }
+      }
+      let rowEnd = -1;
+      if (alertEnd >= 0) {
+        for (let i = alertEnd + 1; i < lines.length; i++) {
+          if (lines[i].trim() === "</div>") { rowEnd = i; break; }
+        }
+      }
+      if (rowEnd < 0) {
+        report.push("!! popup.html 找不到 panel-row 结尾");
+      } else {
+        const base = "\t".repeat(lines[rowEnd].match(/^\t*/)[0].length);
+        const row = [
+          `${base}<div class="panel-row with-description">`,
+          `${base}\t<div class="panel">`,
+          `${base}\t\t<label for="drag-to-original">{{ 'settings.drag-to-original' | i18n }}</label>`,
+          `${base}\t\t<label class="switch">`,
+          `${base}\t\t\t<input type="checkbox" ng-checked="preference.dragToOriginal" ng-click="toggleDragToOriginal()" />`,
+          `${base}\t\t\t<span class="slider"></span>`,
+          `${base}\t\t</label>`,
+          `${base}\t</div>`,
+          `${base}\t<div class="description" ng-bind-html="'settings.drag-to-original-description' | i18n"></div>`,
+          `${base}</div>`,
+        ];
+        lines.splice(rowEnd + 1, 0, ...row);
+        const outText = lines.join(eol);
+        fs.writeFileSync(p, outText, "utf8");
+        report.push("OK  popup.html :: 已插入开关行（与原 download-via-browser 同级）");
+        report.push(`    popup.html: ${outText.length} 字节`);
+      }
     }
-    fs.writeFileSync(p, t, "utf8");
-    report.push(`    popup.html: ${t.length} 字节`);
   }
 }
 
-/* ============ 7) locales：新增文案 ============ */
+/* 7) locales: add labels. */
 console.log("7) 打补丁：locales 文案");
 const TEXT = {
   "en.json": {
@@ -200,7 +205,7 @@ for (const f of Object.keys(TEXT)) {
   report.push(`OK  locales/${f} :: 新增 2 条文案`);
 }
 
-/* ============ 8) manifest：改名字，便于和原版区分 ============ */
+/* 8) manifest: rename to distinguish from the original. */
 console.log("8) manifest 调整");
 {
   const p = path.join(OUT, "manifest.json");
@@ -209,7 +214,7 @@ console.log("8) manifest 调整");
   report.push(`    含 key: ${"key" in m}  含 update_url: ${"update_url" in m}`);
 }
 
-// _locales 里的显示名（如果存在）
+// _locales display names, when present.
 for (const loc of ["en", "ja", "zh_CN", "zh_TW"]) {
   const p = path.join(OUT, "_locales", loc, "messages.json");
   if (!fs.existsSync(p)) continue;
@@ -222,5 +227,19 @@ for (const loc of ["en", "ja", "zh_CN", "zh_TW"]) {
 console.log("\n================ 补丁报告 ================");
 report.forEach((r) => console.log("  " + r));
 const bad = report.filter((r) => r.startsWith("!!")).length;
-console.log(bad === 0 ? "\n全部成功" : `\n有 ${bad} 处失败`);
-process.exit(bad === 0 ? 0 : 1);
+if (bad !== 0) {
+  console.log(`\n有 ${bad} 处失败；保留 staging 供排查，现有输出目录未改动：${OUT}`);
+  process.exit(1);
+}
+const backup = FINAL_OUT + "-previous";
+rmrf(backup);
+if (fs.existsSync(FINAL_OUT)) fs.renameSync(FINAL_OUT, backup);
+try {
+  fs.renameSync(OUT, FINAL_OUT);
+} catch (e) {
+  if (fs.existsSync(backup) && !fs.existsSync(FINAL_OUT)) fs.renameSync(backup, FINAL_OUT);
+  throw e;
+}
+rmrf(backup);
+console.log("\n全部成功（staging 校验通过后已原子替换）");
+process.exit(0);

@@ -1,12 +1,12 @@
-// 核对「粘到 Greasy Fork 的描述」是否超过 500 字符上限。
+// Validate that the Greasy Fork description stays within the 500-character limit.
 //
-// 为什么要这个脚本：Greasy Fork 对脚本描述有两条限制（源码 app/models/script.rb）：
+// Greasy Fork enforces two description limits (app/models/script.rb):
 //   1. MAX_LENGTHS = { name: 100, description: 500, additional_info: 50_000 }
-//   2. 导入路径会开 truncate_description = true —— 超长不是报错，而是静默截断
-// 本项目踩过一次：粘了 1405 字符的版本，被砍在第 500 字符。
+//   2. Import sets truncate_description = true: overflow is silently truncated.
+// This project once pasted 1405 characters and was cut at 500.
 //
-// 用法：node docs/check-greasy-fork-description.js
-//   （也可以传自己的文件：node docs/check-greasy-fork-description.js 某文件.md）
+// Usage: node docs/check-greasy-fork-description.js [file.md]
+
 
 const fs = require("fs");
 const path = require("path");
@@ -22,9 +22,9 @@ if (!fs.existsSync(file)) {
 const md = fs.readFileSync(file, "utf8");
 const FENCE = "\u0060\u0060\u0060";
 
-// 在「标题行」里找关键词那一节，再取该节下的第一个 ```text 块。
-// 不能直接用 indexOf(关键词)：开头的对照表里也会提到「描述文本框」，
-// 会把下一个 text 块（脚本名）误当成描述文案 —— 踩过一次。
+// Find the keywords section by its heading, then take its first ```text block.
+// Do not use indexOf(keyword) directly: the opening table also mentions the
+// description field, which would select the wrong text block.
 function findHeading(text, keyword) {
   const lines = text.split(/\r?\n/);
   let offset = 0;
@@ -80,7 +80,7 @@ if (body.length > LIMIT) {
   console.log("  OK 在限内");
 }
 
-// 附加检查：Markdown 链接语法在纯文本字段里不会渲染
+// Extra check: Markdown link syntax is not rendered in a plain-text field.
 const mdLinks = body.match(/\[[^\]]+\]\([^)]+\)/g);
 if (mdLinks) {
   bad++;
@@ -89,7 +89,7 @@ if (mdLinks) {
   mdLinks.forEach((l) => console.log("     " + l));
 }
 
-// 附加检查：表格语法同理
+// Extra check: table syntax is likewise not rendered.
 if (/^\s*\|.*\|\s*$/m.test(body)) {
   bad++;
   console.log("");

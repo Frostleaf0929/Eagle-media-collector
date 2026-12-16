@@ -1,32 +1,32 @@
-// 校验用户脚本的元数据是否会让 Greasy Fork 拒绝导入。
+// Validate userscript metadata against Greasy Fork import requirements.
 //
-// 为什么有这个脚本
+// Why this checker exists:
 // ---------------
-// 本项目在 Greasy Fork 导入上踩过一个坑，表面报错是：
+// An import once failed with empty @description errors for locales whose
 //     @description:zh-TW不能为空字符, @description:ja不能为空字符
-// 但脚本里那两条 @description 明明是写着的。查 Greasy Fork 源码后确认是三处
-// 代码共同作用（greasyfork-org/greasyfork）：
+// names and descriptions were present. Greasy Fork's source revealed three
+// interacting rules (greasyfork-org/greasyfork):
 //
 //   1. app/models/script.rb:130-143
-//      「每个提供 @name 的语言都必须有同语言的 @description」，否则报空字符。
+//   1. Every localized @name requires a matching @description.
 //   2. app/models/script.rb:832-833
-//      `next if meta_locale == locale` —— 若某语言恰好等于脚本的「默认语言」，
-//      它的描述会被刻意跳过、不单独建档。
+//   2. `next if meta_locale == locale`: a locale equal to the script's detected
+//      default language is skipped and gets no description record.
 //   3. app/models/concerns/detects_locale.rb
-//      默认语言由 DetectLanguage 猜脚本**前 1000 字符**得出，猜不出才回退英文。
+//   3. DetectLanguage guesses the default from the first 1000 characters.
 //
-// 于是：提供了 @name:ja，而检测器把脚本判成 ja → ja 落入第 2 条的跳过分支
-// → 第 1 条报「ja 没有描述」。实测脚本前 1000 字符含 65 个日文假名（来自
+// A Japanese @name with Japanese text in the first 1000 chars could therefore
+// be detected as Japanese and rejected for a missing Japanese description.
 // @name:ja 与 @description:ja），足以构成误判。
 //
-// 还有一个相关限制（app/models/script.rb）：
+// Related limit (app/models/script.rb):
 //     MAX_LENGTHS = { name: 100, description: 500 }
-// 超长会被静默截断，不报错。
+// Oversized fields are silently truncated.
 //
-// 这个脚本把这些检查固化下来，防止改元数据时重犯。
+// This checker locks these rules in to prevent regressions.
 //
-// 用法：node docs/check-userscript-metadata.js [脚本路径]
-//   不给参数时检查 ../save-twitter-media-to-eagle.user.js
+// Usage: node docs/check-userscript-metadata.js [script path]
+// Defaults to ../save-twitter-media-to-eagle.user.js
 
 const fs = require("fs");
 const path = require("path");
@@ -34,10 +34,10 @@ const path = require("path");
 const DEFAULT = path.join(__dirname, "..", "save-twitter-media-to-eagle.user.js");
 const file = process.argv[2] || DEFAULT;
 
-// Greasy Fork 的上限（源码 app/models/script.rb 的 MAX_LENGTHS）
+// Greasy Fork limits (MAX_LENGTHS in app/models/script.rb).
 const LIMITS = { name: 100, description: 500 };
 
-// 语言检测只看前多少个字符（源码 detects_locale.rb: ft[0...1000]）
+// Locale detection reads only the first 1000 characters (detects_locale.rb).
 const DETECT_WINDOW = 1000;
 
 const KANA = /[\u3040-\u309f\u30a0-\u30ff]/g;
@@ -55,7 +55,7 @@ if (!m) {
 }
 const head = m[1];
 
-// 解析成 base[key] 与 loc[key][locale]
+// Parse into base[key] and loc[key][locale].
 const base = {};
 const loc = {};
 for (const line of head.split(/\r?\n/)) {
@@ -78,7 +78,7 @@ const warn = [];
 console.log("脚本：" + path.relative(process.cwd(), file));
 console.log("");
 
-// —— 检查 1：必需字段 ——
+// Check 1: required fields.
 console.log("=== 1. 必需字段 ===");
 for (const k of ["name", "namespace", "version", "description", "author", "license", "match", "run-at"]) {
   const has = (base[k] || []).length > 0;
@@ -86,15 +86,15 @@ for (const k of ["name", "namespace", "version", "description", "author", "licen
   console.log("  " + (has ? "OK  " : "!!  ") + "@" + k);
 }
 
-// —— 检查 1b：元数据每项必须单行 ——
+// Check 1b: each metadata item must occupy one line.
 //
-// 踩过的坑：把多行说明写进元数据行，第二行没有 `//` 前缀就成了 JavaScript 代码，
-// Greasy Fork 报 `Uncaught SyntaxError: Unexpected identifier`。
-// 多行说明应该放 Greasy Fork 的「描述」大文本框（那是纯文本字段，允许换行）。
+// A multiline value without `//` on later lines becomes JavaScript and causes
+// Greasy Fork to report `Uncaught SyntaxError: Unexpected identifier`.
+// Put multiline text in Greasy Fork's plain-text description field instead.
 console.log("");
 console.log("=== 1b. 元数据是否都写成单行 ===");
 {
-  // 元数据块里任何不以 // 开头的非空行都是「上一行值里混进了换行」的证据
+  // Any non-empty metadata line without // proves a wrapped value.
   const stray = [];
   head.split(/\r?\n/).forEach((l, i) => {
     if (l.trim() === "") return;
@@ -111,7 +111,7 @@ console.log("=== 1b. 元数据是否都写成单行 ===");
   }
 }
 
-// —— 检查 2：长度上限 ——
+// Check 2: length limits.
 console.log("");
 console.log("=== 2. 长度上限（超长会被静默截断）===");
 for (const [k, limit] of Object.entries(LIMITS)) {
@@ -131,7 +131,7 @@ for (const [key, langs] of Object.entries(loc)) {
   }
 }
 
-// —— 检查 3：本地化配对 ——
+// Check 3: localized name/description pairing.
 console.log("");
 console.log("=== 3. 本地化配对（有 @name:xx 就必须有 @description:xx）===");
 const nameLangs = Object.keys(loc.name || {});
@@ -151,7 +151,7 @@ for (const l of descLangs) {
   }
 }
 
-// —— 检查 4：语言检测风险（本项目踩的那个坑）——
+// Check 4: locale-detection risk.
 console.log("");
 console.log("=== 4. 语言检测风险 ===");
 const window = text.slice(0, DETECT_WINDOW);
@@ -178,7 +178,7 @@ if (kanaInWindow.length > 0 && nonBaseLangs.includes("ja")) {
   console.log("      容易被 DetectLanguage 判成 ja，正是本项目踩过的情形。");
 }
 
-// —— 检查 5：压缩/混淆（Greasy Fork 规则禁止）——
+// Check 5: minification/obfuscation prohibition.
 console.log("");
 console.log("=== 5. 是否被压缩混淆 ===");
 const body = text.slice(m.index + m[0].length);
@@ -187,7 +187,7 @@ const compressed = longest > 5000;
 if (compressed) bad++;
 console.log("  " + (compressed ? "!!  " : "OK  ") + "最长代码行 " + longest + " 字符" + (compressed ? "  → 疑似压缩" : ""));
 
-// —— 结论 ——
+// Summary.
 console.log("");
 if (bad === 0 && warn.length === 0) {
   console.log("结论：元数据没有问题，可以导入 Greasy Fork。");
