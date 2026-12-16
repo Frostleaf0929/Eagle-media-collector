@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.5.0
+// @version      3.5.1
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -560,10 +560,11 @@
   function likeCurrentPost(article) {
     try {
       const btn = findLikeButton(article);
-      if (!btn || isLikeActive(btn)) return false;
+      if (!btn) return "missing";
+      if (isLikeActive(btn)) return "already";
       btn.click();
-      return true;
-    } catch (e) { return false; }
+      return "clicked";
+    } catch (e) { return "failed"; }
   }
 
   /* =========================== 三、Eagle 接口 =========================== */
@@ -610,20 +611,15 @@
     return res.json();
   }
 
-  function pageFallbackUrl() {
-    try {
-      const u = new URL(location.href);
-      return u.origin + u.pathname;
-    } catch (e) { return location.href; }
-  }
-
   function saveToEagle(url, name, extra, article) {
     const art = article || null;
     const status = art ? getStatusInfo(art) : null;
-    const website = status && status.url ? status.url : pageFallbackUrl();
+    const website = status && status.url ? status.url : "";
     // `notification: true` makes Eagle send its own native "download complete"
     // notification (the same channel the official extension uses when dragging).
-    const payload = { url: url, name: name, website: website, notification: true };
+    const payload = { url: url, name: name, notification: true };
+    if (website) payload.website = website;
+    else log("来源链接缺失：未识别到当前帖子的状态链接");
     if (extra && extra.folderId) payload.folderId = extra.folderId;
     if (extra && extra.tags && extra.tags.length) payload.tags = extra.tags;
     // Direct clicks used to send no annotation at all. Save the tweet text as
@@ -1208,7 +1204,6 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   function setButtonTip(btn, text) {
     if (!btn) return;
-    clearTimeout(btn._eagleTipTimer);
     const changed = btn.dataset.eagleTip !== text;
     btn.dataset.eagleTip = text;
     btn.setAttribute("aria-label", text);
@@ -1360,7 +1355,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
       const svg = owner && (owner.matches && owner.matches("svg") ? owner : owner.querySelector("svg"));
       if (!svg) return null;
       let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-      const parts = svg.querySelectorAll("path,circle,line,rect,polyline,polygon,ellipse");
+      const parts = svg.querySelectorAll("path,circle,line,rect,polyline,polygon,ellipse,use");
       for (const part of parts) {
         const r = part.getBoundingClientRect();
         if (!(r.width > 0 && r.height > 0)) continue;
@@ -1672,26 +1667,21 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
     const failedSubmit = results.filter((r) => r.error);
     log("提交阶段完成：成功 " + (total - failedSubmit.length) + " / " + total);
-    if (getCfg("likeOnSave") && results.some((r) => !r.error)) likeCurrentPost(article);
+    let likeOutcome = "";
+    if (getCfg("likeOnSave") && results.some((r) => !r.error)) likeOutcome = likeCurrentPost(article);
 
-    /* 第 2 阶段：逐个确认（Eagle 是异步下载，先回 200）
+    /* 第 2 阶段：共享一个截止时间并发确认（Eagle 是异步下载，先回 200）
        下载完成的提示由 Eagle 自己的通知负责，这里不再自绘进度/成功提示。 */
-    for (const r of results) {
-      if (r.error) continue;
-      const info = await confirmOne(r.url, r.name, saveStatus, existingStatusKeys, claimedStatusKeys);
-      r.item = info.item;
-      if (!info.ok) {
-        // 提交是成功的（Eagle 已回 200），只是没在轮询期内确认到。
-        // 早期版本在这里直接判失败，导致「明明存进库了却报错」——已修正。
-        r.pending = PENDING_MARK;
-      }
-    }
+    await confirmAll(results, saveStatus, existingStatusKeys, claimedStatusKeys);
 
     btn.classList.remove("eagle-busy");
     setButtonTip(btn, BTN_TITLE);
     const okItems = results.filter((r) => r.item).map((r) => r.item);
     const pendingList = results.filter((r) => r.pending);
     const badList = results.filter((r) => !r.item && !r.pending);
+    const likeNote = (getCfg("likeOnSave") && likeOutcome)
+      ? ((likeOutcome === "clicked" || likeOutcome === "already") ? "已喜欢" : "点赞未确认")
+      : "";
 
     if (badList.length) {
       // 只有 Eagle 明确拒绝（提交阶段就失败）才算真失败
@@ -1704,11 +1694,12 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     } else if (pendingList.length) {
       // Eagle 已接受、只是还没在库里确认到：等它自己的通知/入库完成。
       btn.classList.add("eagle-pending");
-      flashButtonTip(btn, "等待下载完成", 2500);
+      flashButtonTip(btn, "等待下载完成" + (likeNote ? " · " + likeNote : ""), 2500);
       setTimeout(() => { btn.classList.remove("eagle-pending"); syncButton(btn, article); }, 4000);
     } else {
       btn.classList.add("eagle-saved");
-      setButtonTip(btn, "已保存到 Eagle");
+      if (likeNote) flashButtonTip(btn, "已保存 · " + likeNote, 3000);
+      else setButtonTip(btn, "已保存到 Eagle");
       if (getCfg("autoOpen") && okItems[0] && okItems[0].id) {
         setTimeout(() => openEagleItem(okItems[0].id), 700);
       }
@@ -1733,24 +1724,26 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   const PENDING_MARK = Symbol("eagle-pending");
 
   // 轮询确认某个媒体是否真的进了库
-  async function confirmOne(url, wantName, statusInfo, existingStatusKeys, claimedStatusKeys) {
-    const key = mediaKey(url);
-    function claim(it) {
+  async function confirmAll(results, statusInfo, existingStatusKeys, claimedStatusKeys) {
+    const entries = results.filter((r) => !r.error).map((r) => ({
+      r: r, key: mediaKey(r.url), done: false,
+    }));
+    if (!entries.length) return;
+    function claim(entry, it) {
       if (!it) return;
+      entry.done = true;
+      entry.r.item = it;
       indexItem(it);
-      if (key) savedIds.add(key);
+      if (entry.key) savedIds.add(entry.key);
       if (statusInfo && statusInfo.id && claimedStatusKeys && statusIdOfUrl(it.url) === statusInfo.id) {
         claimedStatusKeys.add(itemKeyOf(it, normalizeNameKey(it.name)));
       }
     }
-    const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
-    let found = await findByKeyOrName(key, wantName);
-    if (found) { claim(found); return { ok: true, item: found }; }
-    while (!found && Date.now() < deadline) {
-      await sleep(CONFIRM_INTERVAL_MS);
-      await refreshLibrary(100);
-      found = await findByKeyOrName(key, wantName);
-      if (!found && statusInfo && statusInfo.id) {
+    async function tryFind(entry) {
+      if (entry.done) return true;
+      const found = await findByKeyOrName(entry.key, entry.r.name);
+      if (found) { claim(entry, found); return true; }
+      if (statusInfo && statusInfo.id) {
         // Name matching can miss when Eagle sanitizes characters (e.g. "%") out
         // of the filename. Since every save now carries the tweet permalink,
         // a newly arrived item under that status id proves completion too.
@@ -1758,14 +1751,24 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         if (m) {
           for (const [k, it] of m) {
             if ((existingStatusKeys && existingStatusKeys.has(k)) || (claimedStatusKeys && claimedStatusKeys.has(k))) continue;
-            found = it;
-            break;
+            if (entries.some((e) => e.r.item === it)) continue;
+            claim(entry, it);
+            return true;
           }
         }
       }
+      return false;
     }
-    if (found) claim(found);
-    return { ok: !!found, item: found || null };
+    const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
+    while (true) {
+      await Promise.all(entries.filter((e) => !e.done).map((e) => tryFind(e)));
+      if (entries.every((e) => e.done) || Date.now() >= deadline) break;
+      await sleep(CONFIRM_INTERVAL_MS);
+      await refreshLibrary(100);
+    }
+    for (const entry of entries) {
+      if (!entry.done) entry.r.pending = PENDING_MARK;
+    }
   }
 
   function openEagleItem(id) {
@@ -2259,17 +2262,23 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function boot() {
-    log("脚本已加载 v3.5.0");
+    log("脚本已加载 v3.5.1");
     injectCSS();
     loadLibraryIndex();
     scanScripts();
     scanPerformance();
     scanDomImages();
     injectAll();
-    setInterval(() => { scanPerformance(); scanScripts(); scanDomImages(); injectAll(); }, 2500);
+    setInterval(() => {
+      if (document.hidden) return;
+      scanPerformance(); scanScripts(); scanDomImages(); injectAll();
+    }, 2500);
     // Poll the newest Eagle items so an official drag-and-drop save (which never
     // goes through this script) flips the tweet's button to the saved state.
-    setInterval(() => { tickLibraryAndButtons().catch(() => {}); }, 4000);
+    setInterval(() => {
+      if (document.hidden) return;
+      tickLibraryAndButtons().catch(() => {});
+    }, 4000);
     let resizeTimer = null;
     window.addEventListener("resize", () => {
       clearTimeout(resizeTimer);

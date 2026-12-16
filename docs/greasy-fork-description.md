@@ -77,13 +77,13 @@ Add an Eagle button to the tweet action bar: one click saves the original video/
 本脚本是 Eagle-media-collector 项目的一部分：
 https://github.com/Frostleaf0929/Eagle-media-collector
 
-功能：一键收藏原视频（取最高码率的 mp4）与原图；可视化设置面板，可自定义文件名与模板占位符；多文件自动加序号；可选分类面板（文件夹/标签/注释）；已收藏过的会变绿；保存后可跳转到 Eagle 对应条目。
+功能：一键收藏原视频（取最高码率的 mp4）与原图；可视化设置面板，可自定义文件名与模板占位符；多文件自动加序号；可选分类面板（文件夹/标签/注释）；已收藏过的会变绿；保存后可跳转到 Eagle 对应条目；可选保存时同时点赞。
 
 前提：Eagle 必须在运行（脚本走它的本地 Web API）。需要 Tampermonkey 或同类管理器。
 
 支持 X / Twitter 及 fixupx、fxtwitter、vxtwitter 镜像站。
 
-已知限制：视频需先播放过一次才能拿到文件地址；引用推文里的媒体默认不收藏（可在设置里打开）。
+说明：按钮会提前显示，普通视频地址未就绪时点击播放即可，GIF 可直接保存；引用帖媒体默认不收藏，可在设置里开启；保存时点赞默认关闭。
 
 完整说明、更新日志与扩展补丁见仓库。
 ```
@@ -129,7 +129,7 @@ MAX_LENGTHS = { name: 100, description: 500, additional_info: 50_000 }.freeze
 - 一键收藏原视频：从 X 的接口数据里取出最高码率的 mp4，不是页面上播放的那个片段
 - 一键收藏原图：把缩略图地址改写成 name=orig 拿原图
 - 一条推文里的视频和图片会一起收藏
-- 自定义文件名：可视化设置面板，支持 7 个占位符（{user-name} 显示名、{user-id} 用户名、{status-id} 推文 ID、{date-time} 推文时间、{full-text} 推文正文、{file-name} 原文件名、{file-type} 扩展名）
+- 自定义文件名：可视化设置面板，支持 7 个占位符（{user-name} 显示名、{user-id} 用户 ID、{status-id} 帖子 ID、{date-time} 时间、{full-text} 帖子正文、{file-name} 文件名、{file-type} 扩展名）
 - 多个文件自动加序号：名字-01、名字-02，不会互相覆盖
 - 可选分类面板：保存前选文件夹、加标签、写注释
 - 推文自己的永久链接与正文一并保存到链接/注释字段
@@ -137,11 +137,13 @@ MAX_LENGTHS = { name: 100, description: 500, additional_info: 50_000 }.freeze
 - 已收藏过的会变绿色，官方拖拽保存的也能识别（每 4 秒增量同步 Eagle 库）
 - 按钮提前挂出：有媒体就先显示，视频地址未到时为等待态；GIF 直接由封面推出 mp4
 - 保存成功后可直接跳转到 Eagle 对应条目
+- 可选“保存时同时点赞”（默认关闭）：Eagle 接受保存后喜欢当前帖子，已喜欢的不重复点击
+- 引用帖媒体归属修正：默认只保存主帖媒体，开启开关后才包含引用内容
 
 用法：
 1. 打开一条带视频或图片的推文
 2. 如果是普通视频且按钮是等待态，先点一下播放（GIF 不需要）
-3. 点推文下方操作栏里那个蓝色 Eagle 图标（旁边的齿轮按钮是设置）
+3. 点帖子下方操作栏里的 Eagle 图标（旁边的齿轮按钮是设置）
 
 需要的前提：
 - Eagle 必须在运行。脚本通过 Eagle 的本地 Web API（http://localhost:41595）把任务交给 Eagle
