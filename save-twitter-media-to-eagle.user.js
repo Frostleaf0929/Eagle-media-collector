@@ -2,7 +2,7 @@
 // @name         Save Twitter/X Media to Eagle
 // @name:zh-CN   Twitter/X 媒体收藏到 Eagle
 // @namespace    https://github.com/Frostleaf0929/Eagle-media-collector
-// @version      3.4.4
+// @version      3.5.0
 // @description  Add an Eagle button to the tweet action bar: one click saves the original video/images into Eagle. Visual settings panel, custom filename template with sequence numbers, optional categorize dialog, jump-to-Eagle links.
 // @description:zh-CN  在推文操作栏加 Eagle 按钮，一键把原视频/原图存进 Eagle；可视化设置面板、自定义文件名与序号、可选分类面板、可跳转 Eagle
 // @author       Frostleaf0929
@@ -65,6 +65,7 @@
     // 默认【不】自动跳转：保存成功后只让按钮变色，由用户需要时手动打开 Eagle。
     // （原先默认 true，会直接抢走焦点，用户明确要求改掉）
     autoOpen: false,
+    likeOnSave: false,
     nameTemplate: DEFAULT_TEMPLATE,
     lastFolderId: "",
     lastTags: "",
@@ -305,18 +306,32 @@
 
   function uniq(arr) { return Array.from(new Set(arr.filter(Boolean))); }
 
-  /* 判断一个媒体元素是不是属于【引用推文】（转推卡片 / 嵌套的一条推文）。
-     X 的 DOM 里，引用推文本身也是 <article>，嵌套在外层 article 内部。
-     所以：往上找最近的 <article>，如果不是外层那一条，就说明在引用推文里。 */
-  function isInQuotedTweet(el, article) {
+  /* Resolve the semantic post root for an element. New X-web wraps an inner
+     <article role="none"> in a [role="article"] container for the SAME post;
+     a genuinely quoted post has its own inner article / role=article root. */
+  function postRoot(node) {
     try {
-      let n = el.parentElement;
-      while (n && n !== article) {
-        if (n.tagName === "ARTICLE") return true;
+      let n = node && node.nodeType === 1 ? node : (node && node.parentElement);
+      let first = null;
+      while (n) {
+        if (n.tagName === "ARTICLE" || (n.getAttribute && n.getAttribute("role") === "article")) { first = n; break; }
         n = n.parentElement;
       }
-    } catch (e) {}
-    return false;
+      if (!first) return null;
+      if (first.tagName === "ARTICLE") {
+        const wrap = first.closest && first.closest('[role="article"]');
+        if (wrap && wrap !== first && wrap.querySelector("article") === first) return wrap;
+      }
+      return first;
+    } catch (e) { return null; }
+  }
+
+  /* 判断一个元素是不是属于【引用推文】（转推卡片 / 嵌套的一条推文）。
+     用语义帖子根对比，而不是只认某一层 <article> 标签。 */
+  function isInQuotedTweet(el, article) {
+    const root = postRoot(article);
+    const other = postRoot(el);
+    return !!(root && other && root !== other);
   }
 
   // 是否要处理引用推文里的媒体（视频和图片都遵守这个开关）
@@ -510,6 +525,45 @@
 
   function collectTargets(article) {
     return collectMedia(article).targets;
+  }
+
+  function findLikeButton(article) {
+    const bar = findActionBar(article);
+    if (!bar) return null;
+    try {
+      const marked = bar.querySelector('[data-engagement-action="like"]');
+      if (marked && !isInQuotedTweet(marked, article)) {
+        const el = marked.matches("button,a") ? marked : marked.querySelector("button,a");
+        if (el && !isInQuotedTweet(el, article)) return el;
+      }
+      for (const el of bar.querySelectorAll("button,a")) {
+        if (isInQuotedTweet(el, article)) continue;
+        const testid = el.getAttribute("data-testid") || "";
+        if (testid === "like" || testid === "unlike") return el;
+        const l = ((el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "")).toLowerCase();
+        if (/(^|\s)(like|unlike|liked)(\s|$)|喜欢|喜歡|点赞|點讚|讚好|いいね|좋아요|me gusta|j.aime|gefällt mir/.test(l)) return el;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function isLikeActive(btn) {
+    if (!btn) return false;
+    try {
+      if (btn.matches && btn.matches('[data-testid="unlike"]')) return true;
+      if (btn.getAttribute("aria-pressed") === "true") return true;
+      const l = ((btn.getAttribute("aria-label") || "") + " " + (btn.getAttribute("title") || "")).toLowerCase();
+      return /unlike|remove like|取消喜欢|收回喜欢|已喜欢|已讚|已赞|いいねを取り消す|좋아요 취소|no me gusta|je n.aime plus|gefällt mir nicht mehr/.test(l);
+    } catch (e) { return false; }
+  }
+
+  function likeCurrentPost(article) {
+    try {
+      const btn = findLikeButton(article);
+      if (!btn || isLikeActive(btn)) return false;
+      btn.click();
+      return true;
+    } catch (e) { return false; }
   }
 
   /* =========================== 三、Eagle 接口 =========================== */
@@ -1618,6 +1672,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
     const failedSubmit = results.filter((r) => r.error);
     log("提交阶段完成：成功 " + (total - failedSubmit.length) + " / " + total);
+    if (getCfg("likeOnSave") && results.some((r) => !r.error)) likeCurrentPost(article);
 
     /* 第 2 阶段：逐个确认（Eagle 是异步下载，先回 200）
        下载完成的提示由 Eagle 自己的通知负责，这里不再自绘进度/成功提示。 */
@@ -1732,7 +1787,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
   const PLACEHOLDERS = [
     ["{user-name}", "显示名"],
-    ["{user-id}", "用户名"],
+    ["{user-id}", "用户 ID"],
     ["{status-id}", "帖子 ID"],
     ["{date-time}", "时间"],
     ["{full-text}", "帖子正文"],
@@ -1890,9 +1945,10 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
 
     const phBox = el("div", "eagle-ph");
     for (const [ph, label] of PLACEHOLDERS) {
-      const chip = el("button", null, escapeHtml(ph));
+      const chip = el("button", null, escapeHtml(label));
       chip.type = "button";
-      chip.title = "插入：" + label;
+      chip.title = "插入：" + label + "（" + ph + "）";
+      chip.setAttribute("aria-label", chip.title);
       chip.addEventListener("click", () => {
         const s = tpl.selectionStart == null ? tpl.value.length : tpl.selectionStart;
         const e2 = tpl.selectionEnd == null ? tpl.value.length : tpl.selectionEnd;
@@ -1918,6 +1974,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
     }));
     card3.appendChild(rowSwitch("记住上次选择", "自动带上上次的文件夹和标签。", getCfg("rememberFolder"), (v) => setCfg("rememberFolder", v)));
     card3.appendChild(rowSwitch("保存后打开 Eagle", "完成后跳转到 Eagle 中对应条目。", getCfg("autoOpen"), (v) => setCfg("autoOpen", v)));
+    card3.appendChild(rowSwitch("保存时同时点赞", "保存被接受后，同时喜欢当前帖子。", getCfg("likeOnSave"), (v) => setCfg("likeOnSave", v)));
     body.appendChild(card3);
 
     panel.appendChild(body);
@@ -1966,7 +2023,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
         if (k !== "lastFolderId" && k !== "lastTags") setCfg(k, DEFAULTS[k]);
       }
       tpl.value = DEFAULT_TEMPLATE;
-      const vals = [getCfg("askCategory"), getCfg("catchQuoteImage"), getCfg("rememberFolder"), getCfg("autoOpen")];
+      const vals = [getCfg("askCategory"), getCfg("catchQuoteImage"), getCfg("rememberFolder"), getCfg("autoOpen"), getCfg("likeOnSave")];
       const arr = Array.prototype.slice.call(switchInputs);
       arr.forEach((inp, i) => { if (vals[i] !== undefined) inp.checked = !!vals[i]; });
       const cur = currentSegKey();
@@ -2202,7 +2259,7 @@ div[role="group"]:has(.eagle-bar-wrap) :is([data-engagement-action="grok"]:not(.
   }
 
   function boot() {
-    log("脚本已加载 v3.4.4");
+    log("脚本已加载 v3.5.0");
     injectCSS();
     loadLibraryIndex();
     scanScripts();
